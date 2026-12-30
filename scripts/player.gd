@@ -178,6 +178,10 @@ func _merge_animations(scene_res: Resource, lib: AnimationLibrary, skeleton: Ske
 		if mapped == &"" or lib.has_animation(mapped):
 			continue
 		var anim: Animation = src_player.get_animation(src_name).duplicate(true)
+		# GLB-анимации Kenney не помечены как циклические — иначе замирают
+		# на последнем кадре (~1 с). Зацикливаем все, кроме death.
+		if mapped != &"death":
+			anim.loop_mode = Animation.LOOP_LINEAR
 		_retarget_tracks(anim, skeleton, model_root, src_player)
 		lib.add_animation(mapped, anim)
 		_anim_names[mapped] = true

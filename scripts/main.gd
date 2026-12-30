@@ -45,6 +45,13 @@ func _take_screenshots() -> void:
 	for i in 4:
 		await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png("user://shot_walk.png")
+	# Ещё кадр в середине цикла бега: позы должны различаться (loop-тест)
+	for i in 55:
+		await get_tree().physics_frame
+		_player.simulate_input(Vector2(0.0, -1.0), true)
+	for i in 2:
+		await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png("user://shot_walk2.png")
 	# Обзорный кадр всей цепочки комнат
 	($CameraRig/Camera as Camera3D).size = 42.0
 	await RenderingServer.frame_post_draw
