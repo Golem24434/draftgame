@@ -72,10 +72,10 @@ func _tune_materials(module: Node3D) -> void:
 			mat.metallic = 0.0
 			mat.roughness = 1.0
 			mi.set_surface_override_material(s, mat)
+			tuned += 1
 		# Окружение не отбрасывает теней: косой свет даёт shadow acne
 		# («штриховку») на самозатенённых стенах. Тени от игрока остаются.
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			tuned += 1
 	print("[tune] %s: поверхностей настроено: %d" % [module.name, tuned])
 
 
