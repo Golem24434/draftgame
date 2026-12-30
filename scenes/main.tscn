@@ -29,9 +29,11 @@ script = ExtResource("1_main")
 environment = SubResource("Environment_1")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
-transform = Transform3D(0.866, 0.383, -0.3215, 0, 0.643, 0.766, 0.5, -0.663, 0.557, 0, 15, 0)
+transform = Transform3D(0.866, 0.47, -0.171, 0, 0.342, 0.94, 0.5, -0.814, 0.296, 0, 15, 0)
 light_energy = 0.85
 shadow_enabled = true
+shadow_bias = 0.1
+shadow_normal_bias = 2.5
 
 [node name="Level" type="Node3D" parent="."]
 script = ExtResource("2_level")

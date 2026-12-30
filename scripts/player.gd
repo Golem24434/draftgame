@@ -88,7 +88,7 @@ func simulate_input(dir: Vector2, run := false) -> void:
 func _update_visual(delta: float) -> void:
 	if Vector2(velocity.x, velocity.z).length_squared() < 0.04:
 		return
-	var target_yaw := atan2(-_facing.x, -_facing.z)
+	var target_yaw := atan2(_facing.x, _facing.z)
 	var current_yaw := visual.rotation.y
 	var diff := wrapf(target_yaw - current_yaw, -PI, PI)
 	visual.rotation.y = current_yaw + diff * minf(1.0, 12.0 * delta)

@@ -33,6 +33,7 @@ func _spawn(entry: Dictionary) -> Dictionary:
 	var module := load(MODULE_DIR + entry.module + ".glb").instantiate() as Node3D
 	add_child(module)
 	_add_collision(module)
+	_tune_materials(module)
 	var g := _global_aabb(module)
 	# Нормализация: центр XZ -> (0,0), нижняя грань -> y=0.
 	module.position += Vector3(-g.get_center().x, -g.position.y, -g.get_center().z)
@@ -53,6 +54,29 @@ func _arrange_chain() -> void:
 		var node: Node3D = md.node
 		node.position = Vector3(0.0, 0.0, cursor + half.z)
 		cursor += half.z * 2.0
+
+
+## Мелкий трафаретный узор Kenney даёт moiré под углом — включаем анизотропию.
+func _tune_materials(module: Node3D) -> void:
+	var tuned := 0
+	for mi in _find_mesh_instances(module):
+		for s in mi.mesh.get_surface_count():
+			var base := mi.mesh.surface_get_material(s) as StandardMaterial3D
+			if base == null:
+				continue
+			var mat: StandardMaterial3D = base.duplicate()
+			mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+			# Kenney — чистый диффузный стиль: отключаем блики (specular),
+			# иначе косой directional light даёт рябь на стенах.
+			mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+			mat.metallic = 0.0
+			mat.roughness = 1.0
+			mi.set_surface_override_material(s, mat)
+		# Окружение не отбрасывает теней: косой свет даёт shadow acne
+		# («штриховку») на самозатенённых стенах. Тени от игрока остаются.
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			tuned += 1
+	print("[tune] %s: поверхностей настроено: %d" % [module.name, tuned])
 
 
 func _add_collision(module: Node3D) -> void:

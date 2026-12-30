@@ -9,7 +9,28 @@ const SHOT_PATH := "user://shot.png"
 func _ready() -> void:
 	_player.global_position = _level.get_spawn_point() + Vector3(-4.0, 0.2, -4.0)
 	if "--shot" in OS.get_cmdline_user_args():
+		if "--noshadow" in OS.get_cmdline_user_args():
+			($Sun as DirectionalLight3D).shadow_enabled = false
+		if "--flatmat" in OS.get_cmdline_user_args():
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			if "--textured" in OS.get_cmdline_user_args():
+				mat.albedo_texture = load("res://assets/environment/Textures/colormap.png")
+			if "--shadeonly" in OS.get_cmdline_user_args():
+				mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+				mat.albedo_texture = load("res://assets/environment/Textures/colormap.png")
+			for mi in _find_meshes(_level):
+				mi.material_override = mat
 		_take_screenshots.call_deferred()
+
+
+func _find_meshes(n: Node) -> Array:
+	var out: Array = []
+	if n is MeshInstance3D:
+		out.append(n)
+	for c in n.get_children():
+		out.append_array(_find_meshes(c))
+	return out
 
 
 func _take_screenshots() -> void:
