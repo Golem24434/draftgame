@@ -26,6 +26,7 @@ var _slots := {}
 var _network_peer: ENetMultiplayerPeer
 var _connection_time := 0.0
 var _jump_sequence := 0
+var _dash_sequence := 0
 
 
 func _ready() -> void:
@@ -100,6 +101,7 @@ func _go_offline(message: String) -> void:
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	_connection_time = 0.0
 	_jump_sequence = 0
+	_dash_sequence = 0
 	_slots.clear()
 	_clear_players()
 	var player := _make_player([0, 0])
@@ -182,14 +184,16 @@ func _physics_process(_delta: float) -> void:
 	var running: bool = local_player.read_run_input()
 	if local_player.read_jump_input():
 		_jump_sequence += 1
-	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), local_player.get_head_yaw())
+	if local_player.read_dash_input():
+		_dash_sequence += 1
+	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, local_player.get_head_yaw())
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, head_yaw: float) -> void:
+func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, head_yaw: float) -> void:
 	if not multiplayer.is_server() or not input.is_finite() or not is_finite(head_yaw):
 		return
 	var peer_id := multiplayer.get_remote_sender_id()
 	var player := _players.get_node_or_null(str(peer_id))
 	if player != null:
-		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, head_yaw)
+		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, dash_sequence, head_yaw)

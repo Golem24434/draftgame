@@ -5,6 +5,7 @@ const MODEL_SCENE: PackedScene = preload("res://assets/characters/character-medi
 const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-masculine.png")
 const ANIM_DIR := "res://assets/characters/animations/"
 const MouseHeadLook := preload("res://scripts/mouse_head_look.gd")
+const DashTrail := preload("res://scripts/dash_trail.gd")
 
 ## Маппинг имён анимаций в файлах Kenney -> внутренние имена состояний.
 const ANIM_NAMES := {
@@ -35,6 +36,10 @@ const FALL_OUT_Y := -2.0
 const RESPAWN_DELAY := 2.0
 const COYOTE_TIME := 0.085
 const JUMP_BUFFER_TIME := 0.10
+const DASH_SPEED := 24.0
+const DASH_DURATION := 0.16
+const DASH_RECOVERY := 0.22
+const DASH_BUFFER := 0.10
 const ANIM_BLEND_TIME := 0.075
 const TURN_RATE := 32.0
 const LOCOMOTION_MIN_SPEED := 0.25
@@ -63,15 +68,24 @@ var _remote_running := false
 var _remote_jump := false
 var _remote_jump_held := false
 var _last_jump_sequence := 0
+var _remote_dash := false
+var _last_dash_sequence := 0
 var _input_time_left := 0.0
 var _coyote_left := 0.0
 var _jump_buffer_left := 0.0
 var _respawn_time_left := 0.0
+var _dash_direction := Vector3.ZERO
+var _dash_left := 0.0
+var _dash_recovery_left := 0.0
+var _dash_buffer_left := 0.0
+var _dash_used_in_air := false
+var _dash_trail: DashTrail
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
 var net_head_yaw := 0.0
 var net_animation: StringName = &"idle"
+var net_dashing := false
 
 
 func configure_network(peer_id: int) -> void:
@@ -93,30 +107,35 @@ func _physics_process(delta: float) -> void:
 	if _peer_id > 1:
 		_simulate_remote_input(delta)
 	else:
-		_simulate_movement(delta, read_move_input(), read_run_input(), read_jump_input(), read_jump_held())
+		_simulate_movement(delta, read_move_input(), read_run_input(), read_jump_input(), read_jump_held(), read_dash_input())
 	_update_respawn(delta)
 	if _peer_id != 0:
 		net_position = position
 		net_yaw = visual.rotation.y
 		net_head_yaw = get_head_yaw()
 		net_animation = _current_state
+		net_dashing = _dash_left > 0.0
 
 
 func _simulate_remote_input(delta: float) -> void:
 	_input_time_left = maxf(0.0, _input_time_left - delta)
 	var has_input := _input_time_left > 0.0
 	var jump_pressed := _remote_jump
+	var dash_pressed := _remote_dash
 	_remote_jump = false
+	_remote_dash = false
 	_simulate_movement(delta, _remote_input if has_input else Vector2.ZERO,
-		_remote_running, has_input and jump_pressed, has_input and _remote_jump_held)
+		_remote_running, has_input and jump_pressed, has_input and _remote_jump_held, has_input and dash_pressed)
 
 
-func _simulate_movement(delta: float, input: Vector2, running: bool, jump_pressed: bool, jump_held: bool) -> void:
+func _simulate_movement(delta: float, input: Vector2, running: bool, jump_pressed: bool, jump_held: bool, dash_pressed: bool) -> void:
 	var grounded := is_on_floor()
+	var direction := input.limit_length()
+	if _update_dash(delta, direction, grounded, dash_pressed):
+		return
 	if _update_jump(delta, grounded, jump_pressed, jump_held):
 		grounded = false
 	# Экранные X/Y соответствуют мировым X/Z для текущей камеры.
-	var direction := input.limit_length()
 	_update_planar_velocity(direction, running, grounded, delta)
 	var start := global_position
 	var motion := Vector3(velocity.x, 0.0, velocity.z) * delta
@@ -127,6 +146,47 @@ func _simulate_movement(delta: float, input: Vector2, running: bool, jump_presse
 	var planar_speed := Vector2(displacement.x, displacement.z).length() / delta
 	_update_visual(direction, delta)
 	_update_animation(planar_speed)
+
+
+func _update_dash(delta: float, input: Vector2, grounded: bool, pressed: bool) -> bool:
+	_dash_buffer_left = DASH_BUFFER if pressed else maxf(0.0, _dash_buffer_left - delta)
+	if _dash_left <= 0.0:
+		_dash_recovery_left = maxf(0.0, _dash_recovery_left - delta)
+		if grounded:
+			_dash_used_in_air = false
+		if _dash_buffer_left <= 0.0 or _dash_recovery_left > 0.0 or _dash_used_in_air or _respawn_time_left > 0.0:
+			_update_dash_trail(false, delta)
+			return false
+		var yaw := visual.rotation.y if input.is_zero_approx() else atan2(input.x, input.y)
+		visual.rotation.y = yaw
+		_dash_direction = Vector3(sin(yaw), 0.0, cos(yaw))
+		_dash_left = DASH_DURATION
+		_dash_used_in_air = true
+		_dash_buffer_left = 0.0
+		_jump_buffer_left = 0.0
+		_coyote_left = 0.0
+		_play_animation(&"run")
+
+	_update_dash_trail(true, delta)
+	# Ограничиваем последний тик остатком времени, чтобы длина рывка не зависела от FPS.
+	var motion := _dash_direction * DASH_SPEED * minf(delta, _dash_left)
+	velocity = motion / delta
+	velocity.y = -0.1 if grounded else 0.0
+	var blocked := false
+	if not grounded or not _try_step_up(motion):
+		move_and_slide()
+		for i in get_slide_collision_count():
+			var normal := get_slide_collision(i).get_normal()
+			if normal.dot(up_direction) < cos(floor_max_angle) and normal.dot(_dash_direction) < -0.45:
+				blocked = true
+				break
+	_dash_left = maxf(0.0, _dash_left - delta)
+	if blocked or is_zero_approx(_dash_left):
+		_dash_left = 0.0
+		_dash_recovery_left = DASH_RECOVERY
+		velocity = Vector3.ZERO
+		_update_dash_trail(false, delta)
+	return true
 
 
 func _update_planar_velocity(input: Vector2, running: bool, grounded: bool, delta: float) -> void:
@@ -160,6 +220,12 @@ func _update_respawn(delta: float) -> void:
 	_coyote_left = 0.0
 	_jump_buffer_left = 0.0
 	_remote_jump = false
+	_remote_dash = false
+	_dash_left = 0.0
+	_dash_recovery_left = 0.0
+	_dash_buffer_left = 0.0
+	_dash_used_in_air = false
+	_update_dash_trail(false, 0.0)
 	_play_animation(&"idle")
 	reset_physics_interpolation()
 
@@ -202,11 +268,15 @@ func read_jump_held() -> bool:
 	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_pressed("jump")
 
 
+func read_dash_input() -> bool:
+	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("dash")
+
+
 func get_head_yaw() -> float:
 	return _head_look.yaw if _head_look != null else 0.0
 
 
-func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, head_yaw: float) -> void:
+func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, head_yaw: float) -> void:
 	_remote_input = input
 	_remote_running = running
 	_remote_jump_held = jump_held
@@ -214,6 +284,9 @@ func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held:
 	if jump_sequence > _last_jump_sequence:
 		_last_jump_sequence = jump_sequence
 		_remote_jump = true
+	if dash_sequence > _last_dash_sequence:
+		_last_dash_sequence = dash_sequence
+		_remote_dash = true
 	if _head_look != null:
 		_head_look.remote_yaw = clampf(head_yaw, -MouseHeadLook.MAX_YAW, MouseHeadLook.MAX_YAW)
 
@@ -221,6 +294,7 @@ func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held:
 func _apply_network_state(delta: float) -> void:
 	var rate := LOCAL_REPLICA_RATE if _peer_id == multiplayer.get_unique_id() else REMOTE_REPLICA_RATE
 	var weight := 1.0 - exp(-rate * delta)
+	_update_dash_trail(net_dashing, delta)
 	if position.distance_squared_to(net_position) > 16.0:
 		position = net_position
 		reset_physics_interpolation()
@@ -230,6 +304,11 @@ func _apply_network_state(delta: float) -> void:
 	_play_animation(net_animation)
 	if _head_look != null:
 		_head_look.remote_yaw = net_head_yaw
+
+
+func _update_dash_trail(active: bool, delta: float) -> void:
+	if _dash_trail != null:
+		_dash_trail.sample(active, delta)
 
 
 ## Порог требует свободного пути вверх и вперёд и опоры в точке приземления.
@@ -304,6 +383,10 @@ func _setup_model() -> void:
 
 	var skeleton := _find_typed(model, Skeleton3D) as Skeleton3D
 	if skeleton != null:
+		_dash_trail = DashTrail.new()
+		_dash_trail.name = "DashTrail"
+		add_child(_dash_trail)
+		_dash_trail.setup(MODEL_SCENE, model, skeleton)
 		var head_bone := skeleton.find_bone("Head")
 		if head_bone >= 0:
 			_head_look = MouseHeadLook.new()
