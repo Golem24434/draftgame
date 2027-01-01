@@ -5,7 +5,8 @@ const TELEPORT_DISTANCE := 4.0
 const WallOcclusion := preload("res://scripts/wall_occlusion.gd")
 
 @export var target: Node3D
-@export var offset := Vector3(0, 13, 13)
+@export var offset := Vector3(16, 16, 16)
+@export var view_size := 15.0
 @export var vertical_follow_rate := 22.0
 
 @onready var _camera: Camera3D = $Camera
@@ -15,7 +16,7 @@ var _wall_occlusion := WallOcclusion.new()
 
 func _ready() -> void:
 	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
-	_camera.size = 11.0
+	_camera.size = view_size
 	_camera.current = true
 	if target != null:
 		_last_target_pos = _target_pos()

@@ -18,9 +18,7 @@ const ANIM_NAMES := {
 	"Jump": &"jump",
 	"Crouch": &"crouch",
 	"Death": &"death",
-	"Attack": &"attack",
 	"Kick": &"kick",
-	"Punch": &"punch",
 	"Shoot": &"shoot",
 }
 
@@ -35,11 +33,7 @@ const ATTACK_DAMAGE := 25
 const ATTACK_RANGE := 2.2
 const ATTACK_ARC := 115.0
 const ATTACK_HEIGHT := 0.85
-const ATTACK_ANIMATION := &"punch"
-const ATTACK_ANIMATION_SPEED := 1.65
-const ATTACK_WINDUP := 0.24
-const ATTACK_COOLDOWN := 0.65
-const ATTACK_RECOVERY := 0.15
+const ATTACK_COOLDOWN := 0.325
 const GROUND_ACCEL := 115.0
 const AIR_ACCEL := 95.0
 const SPEED_BRAKE := 150.0
@@ -110,7 +104,6 @@ var _attack_slash: Node3D
 var _attack_queued := false
 var _attack_yaw := 0.0
 var _attack_cooldown := 0.0
-var _attack_windup := 0.0
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
@@ -124,7 +117,6 @@ var role := Role.VICTIM:
 		if is_node_ready():
 			_reset_dash()
 			_attack_queued = false
-			_attack_windup = 0.0
 			_attack_cooldown = 0.0
 			_apply_role_visuals()
 var health := MAX_HEALTH:
@@ -215,18 +207,11 @@ func _update_attack(delta: float) -> void:
 	_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
 	if role != Role.HUNTER or _respawn_time_left > 0.0:
 		_attack_queued = false
-		_attack_windup = 0.0
 		return
 	if _attack_queued:
 		_attack_queued = false
 		_attack_cooldown = ATTACK_COOLDOWN
-		_attack_windup = ATTACK_WINDUP
-		visual.rotation.y = _attack_yaw
-		_play_animation(ATTACK_ANIMATION)
-	if _attack_windup > 0.0:
-		_attack_windup = maxf(0.0, _attack_windup - delta)
-		if _attack_windup == 0.0:
-			_strike()
+		_strike()
 
 
 func _strike() -> void:
@@ -298,7 +283,6 @@ func _simulate_movement(delta: float, input: Vector2, running: bool, jump_presse
 		return
 	if _update_jump(delta, grounded, jump_pressed, jump_held):
 		grounded = false
-	# Экранные X/Y соответствуют мировым X/Z для текущей камеры.
 	_update_planar_velocity(direction, running, grounded, delta)
 	var start := global_position
 	var motion := Vector3(velocity.x, 0.0, velocity.z) * delta
@@ -402,7 +386,6 @@ func _reset_at_spawn() -> void:
 	_remote_jump = false
 	_remote_attack = false
 	_attack_queued = false
-	_attack_windup = 0.0
 	_attack_cooldown = 0.0
 	_reset_dash()
 	_play_animation(&"idle")
@@ -441,7 +424,15 @@ func read_move_input() -> Vector2:
 		return _simulated_dir
 	if get_viewport().gui_get_focus_owner() != null:
 		return Vector2.ZERO
-	return Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var camera := get_viewport().get_camera_3d()
+	if camera == null or input.is_zero_approx():
+		return input
+	# На сервер уходит уже мировое направление, одинаковое для шага, рывка и удара.
+	var axes := camera.global_basis
+	var right := Vector2(axes.x.x, axes.x.z).normalized()
+	var down := Vector2(axes.z.x, axes.z.z).normalized()
+	return right * input.x + down * input.y
 
 
 func read_run_input() -> bool:
@@ -533,14 +524,14 @@ func simulate_input(dir: Vector2, run := false) -> void:
 
 
 func _update_visual(input: Vector2, delta: float) -> void:
-	if input.is_zero_approx() or _attack_cooldown > ATTACK_RECOVERY:
+	if input.is_zero_approx():
 		return
 	var target_yaw := atan2(input.x, input.y)
 	visual.rotation.y = rotate_toward(visual.rotation.y, target_yaw, TURN_RATE * delta)
 
 
 func _update_animation(planar_speed: float) -> void:
-	if _anim_player == null or _attack_cooldown > ATTACK_RECOVERY:
+	if _anim_player == null:
 		return
 	var state: StringName = &"idle"
 	if not is_on_floor():
@@ -556,8 +547,7 @@ func _play_animation(state: StringName) -> void:
 	if not _anim_player.has_animation(state):
 		return
 	_current_state = state
-	var speed := ATTACK_ANIMATION_SPEED if state == ATTACK_ANIMATION else 1.0
-	_anim_player.play(state, ANIM_BLEND_TIME, speed)
+	_anim_player.play(state, ANIM_BLEND_TIME)
 
 
 ## --- Setup ---------------------------------------------------------------
@@ -634,8 +624,8 @@ func _merge_animations(scene_res: Resource, lib: AnimationLibrary, skeleton: Ske
 		if mapped == &"" or lib.has_animation(mapped):
 			continue
 		var anim: Animation = src_player.get_animation(src_name).duplicate(true)
-		# Анимации передвижения должны повторяться, а удар и смерть — проигрываться один раз.
-		if mapped not in [&"attack", ATTACK_ANIMATION, &"death"]:
+		# Анимации передвижения повторяются, а смерть проигрывается один раз.
+		if mapped != &"death":
 			anim.loop_mode = Animation.LOOP_LINEAR
 		_retarget_tracks(anim, skeleton, model_root, src_player)
 		lib.add_animation(mapped, anim)

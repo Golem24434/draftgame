@@ -8,5 +8,6 @@ script = ExtResource("1")
 palette = ExtResource("2")
 shape = 1
 band = 0.9
+duration = 0.12
 trail_length = 0.88
 alternate = true

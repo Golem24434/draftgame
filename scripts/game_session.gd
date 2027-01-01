@@ -9,12 +9,6 @@ const MAX_PLAYERS := 4
 const MIN_PLAYERS := 2
 const JOIN_SETTLE_TIME := 0.55
 const JOIN_SETTLE_TICKS := 8
-const SPAWN_OFFSETS := [
-	Vector3(-4.0, 0.2, -4.0),
-	Vector3(-2.5, 0.2, -5.2),
-	Vector3(-5.5, 0.2, -5.2),
-	Vector3(-4.0, 0.2, -6.4),
-]
 
 @onready var _players := $"../Players"
 @onready var _level := $"../Level"
@@ -186,7 +180,7 @@ func _make_player(data: Array) -> CharacterBody3D:
 	var player := PLAYER_SCENE.instantiate() as CharacterBody3D
 	var peer_id: int = data[0]
 	player.name = str(peer_id)
-	player.position = _level.get_spawn_point() + SPAWN_OFFSETS[data[1]]
+	player.position = _level.get_spawn_point(data[1])
 	player.configure_network(peer_id, data[2])
 	return player
 

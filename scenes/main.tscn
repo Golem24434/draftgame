@@ -1,7 +1,8 @@
-[gd_scene load_steps=17 format=3]
+[gd_scene load_steps=18 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
-[ext_resource type="Script" path="res://scripts/level_builder.gd" id="2_level"]
+[ext_resource type="Script" path="res://scripts/tdm_arena.gd" id="2_level"]
+[ext_resource type="PackedScene" path="res://assets/maps/fps_tdm_map.gltf" id="8_arena"]
 [ext_resource type="Script" path="res://scripts/game_session.gd" id="3_session"]
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="4_cam"]
 [ext_resource type="Script" path="res://scripts/ground_marker.gd" id="6_marker"]
@@ -69,6 +70,8 @@ light_energy = 0.45
 [node name="Level" type="Node3D" parent="."]
 script = ExtResource("2_level")
 
+[node name="Arena" parent="Level" instance=ExtResource("8_arena")]
+
 [node name="Players" type="Node3D" parent="."]
 
 [node name="GroundMarker" type="MeshInstance3D" parent="."]
@@ -86,7 +89,7 @@ script = ExtResource("4_cam")
 [node name="Camera" type="Camera3D" parent="CameraRig"]
 projection = 1
 current = true
-size = 11.0
+size = 15.0
 
 [node name="Session" type="Node" parent="."]
 script = ExtResource("3_session")

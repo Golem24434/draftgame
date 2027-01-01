@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import queue
+import signal
 import shutil
 import subprocess
 import sys
@@ -149,10 +150,23 @@ def read_commands(commands):
     commands.put("quit")
 
 
-def watch(playtest, interval):
-    print("Watching origin/main. Enter or play: launch; stop: close game; quit: exit.", flush=True)
+def watch(playtest, interval, service=False):
     commands = queue.Queue()
-    threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
+    play_requested = False
+    if service:
+        def request_play(_signal, _frame):
+            nonlocal play_requested
+            play_requested = True
+
+        def stop_service(_signal, _frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGUSR1, request_play)
+        signal.signal(signal.SIGTERM, stop_service)
+        print("Watching origin/main as a background service.", flush=True)
+    else:
+        print("Watching origin/main. Enter or play: launch; stop: close game; quit: exit.", flush=True)
+        threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
     next_check = 0.0
     last_error = None
     while True:
@@ -165,10 +179,18 @@ def watch(playtest, interval):
                     print(f"Sync failed; will retry: {exc}", file=sys.stderr, flush=True)
                     last_error = str(exc)
             next_check = time.monotonic() + interval
-        try:
-            command = commands.get(timeout=max(0.0, next_check - time.monotonic()))
-        except queue.Empty:
-            continue
+        wait = max(0.0, next_check - time.monotonic())
+        if service:
+            if not play_requested:
+                time.sleep(min(wait, 0.25))
+                continue
+            play_requested = False
+            command = "play"
+        else:
+            try:
+                command = commands.get(timeout=wait)
+            except queue.Empty:
+                continue
         try:
             if command in ("", "play"):
                 playtest.play()
@@ -186,9 +208,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", help="path to the Godot executable")
     parser.add_argument("--interval", type=int, default=10, help="poll interval in seconds (default: 10)")
+    parser.add_argument("--service", action="store_true", help="macOS background mode; SIGUSR1 opens the game")
     args = parser.parse_args()
     if args.interval < 1:
         parser.error("--interval must be at least one second")
+    if args.service and sys.platform != "darwin":
+        parser.error("--service is only supported on macOS")
     try:
         godot = find_godot(args.godot)
     except ValueError as exc:
@@ -197,7 +222,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="draftgame-playtest-") as temp:
         playtest = Playtest(Path(temp), godot)
         try:
-            watch(playtest, args.interval)
+            watch(playtest, args.interval, args.service)
         except KeyboardInterrupt:
             pass
         finally:
