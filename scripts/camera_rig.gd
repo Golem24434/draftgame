@@ -9,13 +9,17 @@ extends Node3D
 
 
 func _ready() -> void:
-	if target == null:
-		target = get_node_or_null(NodePath("../Player"))
 	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	_camera.size = 11.0
 	_camera.current = true
-	global_position = _target_pos() + offset
+	global_position = offset if target == null else _target_pos() + offset
 	_camera.look_at(global_position - offset.normalized())
+
+
+func follow(player: Node3D) -> void:
+	target = player
+	if target != null:
+		global_position = _target_pos() + offset
 
 
 func _physics_process(delta: float) -> void:

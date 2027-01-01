@@ -3,6 +3,8 @@ extends Node3D
 ## Каждый модуль нормализуется: центр XZ в (0,0), низ по y=0.
 
 const MODULE_DIR := "res://assets/environment/"
+const DOOR_SCENE := preload("res://assets/environment/gate-door.glb")
+const Door := preload("res://scripts/module_door.gd")
 
 ## Цепочка модулей от входа к выходу. rot: поворот вокруг Y в четвертях (0..3).
 ## ВАЖНО: у модулей Kenney проёмы смотрят не на все 4 стороны одинаково.
@@ -52,11 +54,29 @@ func _spawn(entry: Dictionary) -> Dictionary:
 
 func _arrange_chain() -> void:
 	var cursor := 0.0  # дальний край предыдущего модуля вдоль +Z
-	for md in _placed:
+	for index in _placed.size():
+		var md := _placed[index]
 		var half: Vector3 = md.half
 		var node: Node3D = md.node
 		node.position = Vector3(0.0, 0.0, cursor + half.z)
 		cursor += half.z * 2.0
+		if index < _placed.size() - 1:
+			_add_door(cursor, index)
+
+
+func _add_door(seam_z: float, index: int) -> void:
+	var gate := DOOR_SCENE.instantiate() as Node3D
+	gate.name = "Gate%d" % index
+	gate.position.z = seam_z
+	add_child(gate)
+	var leaf := gate.find_child("door") as MeshInstance3D
+	_add_collision(gate, leaf)
+	_tune_materials(gate)
+
+	var door := Door.new()
+	door.name = "SlidingDoor"
+	leaf.get_parent().add_child(door)
+	door.setup(leaf)
 
 
 ## Мелкий трафаретный узор Kenney даёт moiré под углом — включаем анизотропию.
@@ -82,12 +102,12 @@ func _tune_materials(module: Node3D) -> void:
 	print("[tune] %s: поверхностей настроено: %d" % [module.name, tuned])
 
 
-func _add_collision(module: Node3D) -> void:
+func _add_collision(module: Node3D, moving_mesh: MeshInstance3D = null) -> void:
 	var body := StaticBody3D.new()
 	body.name = "Collider"
 	module.add_child(body)
 	for mi in _find_mesh_instances(module):
-		if mi.mesh == null:
+		if mi == moving_mesh or mi.mesh == null:
 			continue
 		var shape_node := CollisionShape3D.new()
 		shape_node.shape = mi.mesh.create_trimesh_shape()

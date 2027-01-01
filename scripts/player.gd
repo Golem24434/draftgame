@@ -4,6 +4,7 @@ extends CharacterBody3D
 const MODEL_SCENE: PackedScene = preload("res://assets/characters/character-medium.glb")
 const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-masculine.png")
 const ANIM_DIR := "res://assets/characters/animations/"
+const MouseHeadLook := preload("res://scripts/mouse_head_look.gd")
 
 ## Маппинг имён анимаций в файлах Kenney -> внутренние имена состояний.
 const ANIM_NAMES := {
@@ -44,6 +45,26 @@ var _facing := Vector3.ZERO
 var _simulated_input := false
 var _simulated_dir := Vector2.ZERO
 var _simulated_run := false
+var _peer_id := 0
+var _spawn_position: Vector3
+var _head_look: MouseHeadLook
+var _remote_input := Vector2.ZERO
+var _remote_running := false
+var _remote_jump := false
+var _last_jump_sequence := 0
+var _input_time_left := 0.0
+
+var net_position := Vector3.ZERO
+var net_yaw := 0.0
+var net_head_yaw := 0.0
+var net_animation: StringName = &"idle"
+
+
+func configure_network(peer_id: int) -> void:
+	_peer_id = peer_id
+	_spawn_position = position
+	net_position = position
+	$StateSync.public_visibility = peer_id != 0
 
 
 func _ready() -> void:
@@ -51,16 +72,28 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if _peer_id != 0 and not multiplayer.is_server():
+		_apply_network_state(delta)
+		return
+
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	elif velocity.y < 0.0:
 		velocity.y = -0.1  # прижать к полу перед move_and_slide
 
-	var input_dir := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	var running := Input.is_action_pressed("run")
-	if _simulated_input:
-		input_dir = _simulated_dir
-		running = _simulated_run
+	var input_dir: Vector2
+	var running: bool
+	var jumping: bool
+	if _peer_id > 1:
+		_input_time_left = maxf(0.0, _input_time_left - delta)
+		input_dir = _remote_input if _input_time_left > 0.0 else Vector2.ZERO
+		running = _remote_running
+		jumping = _remote_jump
+		_remote_jump = false
+	else:
+		input_dir = read_move_input()
+		running = read_run_input()
+		jumping = read_jump_input()
 	var wish := ISO_RIGHT * input_dir.x + ISO_FORWARD * (-input_dir.y)
 
 	var speed := RUN_SPEED if running else WALK_SPEED
@@ -73,7 +106,7 @@ func _physics_process(delta: float) -> void:
 		velocity.x = move_toward(velocity.x, 0.0, DECEL * delta)
 		velocity.z = move_toward(velocity.z, 0.0, DECEL * delta)
 
-	if Input.is_action_just_pressed("jump") and is_on_floor():
+	if jumping and is_on_floor():
 		velocity.y = JUMP_VELOCITY
 
 	var prev := global_position
@@ -84,6 +117,54 @@ func _physics_process(delta: float) -> void:
 	_try_step_up(prev, intended)
 	_update_visual(delta)
 	_update_animation()
+	if _peer_id != 0:
+		if position.y < -8.0:
+			position = _spawn_position
+			velocity = Vector3.ZERO
+		net_position = position
+		net_yaw = visual.rotation.y
+		net_head_yaw = get_head_yaw()
+		net_animation = _current_state
+
+
+func read_move_input() -> Vector2:
+	if _simulated_input:
+		return _simulated_dir
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		return Vector2.ZERO
+	return Input.get_vector("move_left", "move_right", "move_up", "move_down")
+
+
+func read_run_input() -> bool:
+	return _simulated_run if _simulated_input else Input.is_action_pressed("run")
+
+
+func read_jump_input() -> bool:
+	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("jump")
+
+
+func get_head_yaw() -> float:
+	return _head_look.yaw if _head_look != null else 0.0
+
+
+func receive_input(input: Vector2, running: bool, jump_sequence: int, head_yaw: float) -> void:
+	_remote_input = input
+	_remote_running = running
+	_input_time_left = 0.35
+	if jump_sequence > _last_jump_sequence:
+		_last_jump_sequence = jump_sequence
+		_remote_jump = true
+	if _head_look != null:
+		_head_look.remote_yaw = clampf(head_yaw, -MouseHeadLook.MAX_YAW, MouseHeadLook.MAX_YAW)
+
+
+func _apply_network_state(delta: float) -> void:
+	var weight := 1.0 - exp(-22.0 * delta)
+	position = net_position if position.distance_squared_to(net_position) > 16.0 else position.lerp(net_position, weight)
+	visual.rotation.y = lerp_angle(visual.rotation.y, net_yaw, weight)
+	_play_animation(net_animation)
+	if _head_look != null:
+		_head_look.remote_yaw = net_head_yaw
 
 
 ## Перешагивание невысоких препятствий (пороги в дверях Kenney-модулей):
@@ -132,6 +213,10 @@ func _update_animation() -> void:
 		var planar := Vector2(velocity.x, velocity.z)
 		if planar.length() > 0.3:
 			state = &"run" if planar.length() > (WALK_SPEED + RUN_SPEED) * 0.5 else &"walk"
+	_play_animation(state)
+
+
+func _play_animation(state: StringName) -> void:
 	if state == _current_state:
 		return
 	if not _anim_names.has(state):
@@ -150,6 +235,15 @@ func _setup_model() -> void:
 	visual.add_child(model)
 
 	var skeleton := _find_typed(model, Skeleton3D) as Skeleton3D
+	if skeleton != null:
+		var head_bone := skeleton.find_bone("Head")
+		if head_bone >= 0:
+			_head_look = MouseHeadLook.new()
+			_head_look.facing_pivot = visual
+			_head_look.head_bone = head_bone
+			_head_look.use_mouse = _peer_id == 0 or _peer_id == multiplayer.get_unique_id()
+			skeleton.add_child(_head_look)
+
 	_anim_player = AnimationPlayer.new()
 	_anim_player.name = "AnimPlayer"
 	model.add_child(_anim_player)
@@ -184,11 +278,7 @@ static func _find_mesh_instances(node: Node) -> Array[MeshInstance3D]:
 
 func _anim_files() -> Array[String]:
 	var files: Array[String] = []
-	var dir := DirAccess.open(ANIM_DIR)
-	if dir == null:
-		push_error("Не найден каталог анимаций: " + ANIM_DIR)
-		return files
-	for f in dir.get_files():
+	for f in ResourceLoader.list_directory(ANIM_DIR):
 		if f.ends_with(".glb"):
 			files.append(ANIM_DIR.path_join(f))
 	files.sort()

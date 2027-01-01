@@ -3,11 +3,13 @@ extends Node3D
 const SHOT_PATH := "user://shot.png"
 
 @onready var _level: Node3D = $Level
-@onready var _player: Node3D = $Player
+@onready var _session := $Session
+var _player: CharacterBody3D
 
 
 func _ready() -> void:
-	_player.global_position = _level.get_spawn_point() + Vector3(-4.0, 0.2, -4.0)
+	_session.local_player_changed.connect(_follow_player)
+	_follow_player(_session.local_player)
 	if "--shot" in OS.get_cmdline_user_args():
 		if "--noshadow" in OS.get_cmdline_user_args():
 			($Sun as DirectionalLight3D).shadow_enabled = false
@@ -22,6 +24,11 @@ func _ready() -> void:
 			for mi in _find_meshes(_level):
 				mi.material_override = mat
 		_take_screenshots.call_deferred()
+
+
+func _follow_player(player: CharacterBody3D) -> void:
+	_player = player
+	$CameraRig.follow(player)
 
 
 func _find_meshes(n: Node) -> Array:
