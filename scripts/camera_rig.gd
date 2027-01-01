@@ -5,7 +5,7 @@ const TELEPORT_DISTANCE := 4.0
 
 @export var target: Node3D
 @export var offset := Vector3(0, 13, 13)
-@export var smooth := 8.0
+@export var vertical_follow_rate := 22.0
 
 @onready var _camera: Camera3D = $Camera
 var _last_target_pos := Vector3.ZERO
@@ -33,10 +33,10 @@ func _process(delta: float) -> void:
 		return
 	var target_pos := _target_pos()
 	var desired := target_pos + offset
-	if _last_target_pos.distance_squared_to(target_pos) > TELEPORT_DISTANCE * TELEPORT_DISTANCE:
-		global_position = desired
-	else:
-		global_position = global_position.lerp(desired, 1.0 - exp(-smooth * delta))
+	if _last_target_pos.distance_squared_to(target_pos) <= TELEPORT_DISTANCE * TELEPORT_DISTANCE:
+		# Интерполяция игрока уже сглаживает X/Z; дополнительно смягчаем только высоту.
+		desired.y = lerpf(global_position.y, desired.y, 1.0 - exp(-vertical_follow_rate * delta))
+	global_position = desired
 	_last_target_pos = target_pos
 
 

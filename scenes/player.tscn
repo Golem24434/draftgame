@@ -21,6 +21,7 @@ properties/3/spawn = true
 properties/3/replication_mode = 1
 
 [node name="Player" type="CharacterBody3D" groups=["player"]]
+floor_snap_length = 0.16
 script = ExtResource("1_player")
 
 [node name="Collision" type="CollisionShape3D" parent="."]
@@ -30,5 +31,5 @@ shape = SubResource("CapsuleShape3D_1")
 [node name="VisualPivot" type="Node3D" parent="."]
 
 [node name="StateSync" type="MultiplayerSynchronizer" parent="."]
-replication_interval = 0.05
+replication_interval = 0.0333333
 replication_config = SubResource("SceneReplicationConfig_player")
