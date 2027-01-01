@@ -3,8 +3,8 @@ extends Node3D
 ## Каждый модуль нормализуется: центр XZ в (0,0), низ по y=0.
 
 const MODULE_DIR := "res://assets/environment/"
-const DOOR_SCENE := preload("res://assets/environment/gate-door.glb")
 const Door := preload("res://scripts/module_door.gd")
+const WallGeometry := preload("res://scripts/wall_geometry.gd")
 ## Центры трёх отдельных квадратных платформ в координатах меша room-large (XZ).
 const SPAWN_PLATFORM_CENTERS := [Vector2(-4.4898, -0.2788), Vector2(-0.4898, -8.2788), Vector2(3.5102, 3.7212)]
 const SPAWN_PLATFORM_HEIGHT_SCALE := 3.0
@@ -43,9 +43,11 @@ func _spawn(entry: Dictionary, is_start: bool) -> Dictionary:
 	var is_spawn_room: bool = is_start and entry.module == "room-large"
 	if is_spawn_room:
 		_raise_spawn_platforms(module)
+	var g := _global_aabb(module)
+	for mesh in _find_mesh_instances(module):
+		WallGeometry.raise_and_split(mesh)
 	_add_collision(module)
 	_tune_materials(module)
-	var g := _global_aabb(module)
 	if is_spawn_room:
 		_add_spawn_side_opening_trim(module)
 	# Нормализация: центр XZ -> (0,0), нижняя грань -> y=0.
@@ -146,18 +148,10 @@ func _arrange_chain() -> void:
 
 
 func _add_door(seam_z: float, index: int) -> void:
-	var gate := DOOR_SCENE.instantiate() as Node3D
+	var gate := Door.new()
 	gate.name = "Gate%d" % index
 	gate.position.z = seam_z
 	add_child(gate)
-	var leaf := gate.find_child("door") as MeshInstance3D
-	_add_collision(gate, leaf)
-	_tune_materials(gate)
-
-	var door := Door.new()
-	door.name = "SlidingDoor"
-	leaf.get_parent().add_child(door)
-	door.setup(leaf)
 
 
 ## Мелкий трафаретный узор Kenney даёт moiré под углом — включаем анизотропию.
@@ -175,7 +169,10 @@ func _tune_materials(module: Node3D) -> void:
 			mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 			mat.metallic = 0.0
 			mat.roughness = 1.0
-			mi.set_surface_override_material(s, mat)
+			if mi.is_in_group(WallGeometry.SECTION_GROUP):
+				mi.set_surface_override_material(s, WallGeometry.make_fade_material(mat))
+			else:
+				mi.set_surface_override_material(s, mat)
 			tuned += 1
 		# Окружение не отбрасывает теней: косой свет даёт shadow acne
 		# («штриховку») на самозатенённых стенах. Тени от игрока остаются.
@@ -183,16 +180,16 @@ func _tune_materials(module: Node3D) -> void:
 	print("[tune] %s: поверхностей настроено: %d" % [module.name, tuned])
 
 
-func _add_collision(module: Node3D, moving_mesh: MeshInstance3D = null) -> void:
-	var body := StaticBody3D.new()
-	body.name = "Collider"
-	module.add_child(body)
+func _add_collision(module: Node3D) -> void:
 	for mi in _find_mesh_instances(module):
-		if mi == moving_mesh or mi.mesh == null:
+		if mi.mesh == null:
 			continue
+		var body := StaticBody3D.new()
+		mi.add_child(body)
+		if mi.is_in_group(WallGeometry.SECTION_GROUP):
+			WallGeometry.mark_occluder(body, mi)
 		var shape_node := CollisionShape3D.new()
 		shape_node.shape = mi.mesh.create_trimesh_shape()
-		shape_node.transform = body.global_transform.affine_inverse() * mi.global_transform
 		body.add_child(shape_node)
 
 

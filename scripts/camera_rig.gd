@@ -2,6 +2,7 @@ extends Node3D
 ## Изометрическая камера: ортографическая проекция, классический угол ~45°/35.26°.
 
 const TELEPORT_DISTANCE := 4.0
+const WallOcclusion := preload("res://scripts/wall_occlusion.gd")
 
 @export var target: Node3D
 @export var offset := Vector3(0, 13, 13)
@@ -9,6 +10,7 @@ const TELEPORT_DISTANCE := 4.0
 
 @onready var _camera: Camera3D = $Camera
 var _last_target_pos := Vector3.ZERO
+var _wall_occlusion := WallOcclusion.new()
 
 
 func _ready() -> void:
@@ -23,13 +25,15 @@ func _ready() -> void:
 
 func follow(player: Node3D) -> void:
 	target = player
+	_wall_occlusion.reset_sampling()
 	if target != null:
 		_last_target_pos = _target_pos()
 		global_position = _last_target_pos + offset
 
 
 func _process(delta: float) -> void:
-	if target == null:
+	_wall_occlusion.update(delta)
+	if not is_instance_valid(target) or not target.is_inside_tree():
 		return
 	var target_pos := _target_pos()
 	var desired := target_pos + offset
@@ -38,6 +42,10 @@ func _process(delta: float) -> void:
 		desired.y = lerpf(global_position.y, desired.y, 1.0 - exp(-vertical_follow_rate * delta))
 	global_position = desired
 	_last_target_pos = target_pos
+
+
+func _physics_process(delta: float) -> void:
+	_wall_occlusion.sample(_camera, target, delta)
 
 
 func _target_pos() -> Vector3:
