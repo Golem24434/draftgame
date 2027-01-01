@@ -5,12 +5,15 @@ extends Node3D
 const MODULE_DIR := "res://assets/environment/"
 
 ## Цепочка модулей от входа к выходу. rot: поворот вокруг Y в четвертях (0..3).
+## ВАЖНО: у модулей Kenney проёмы смотрят не на все 4 стороны одинаково.
+## У комнат двери на торцах ±Z, у corridor — на сторонах ±X, поэтому
+## коридоры ставятся с rot=1 (поворот на 90° разворачивает проёмы к ±Z).
 @export var chain: Array = [
-	{"module": "room-large", "rot": 1},
-	{"module": "corridor", "rot": 0},
-	{"module": "room-wide", "rot": 1},
-	{"module": "corridor", "rot": 0},
-	{"module": "room-small", "rot": 1},
+	{"module": "room-large", "rot": 0},
+	{"module": "corridor", "rot": 1},
+	{"module": "room-wide", "rot": 0},
+	{"module": "corridor", "rot": 1},
+	{"module": "room-small", "rot": 0},
 ]
 
 var _placed: Array[Dictionary] = []
