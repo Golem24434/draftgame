@@ -28,11 +28,16 @@ const WALK_SPEED := 4.5
 const RUN_SPEED := 8.25
 const HUNTER_RUN_SPEED := 10.5
 const MAX_HEALTH := 100
+const HIT_FLASH_DURATION := 0.26
+const HIT_FLASH_FADE := 0.20
+const HIT_FLASH_TINT := Color(1.0, 0.46, 0.46)
 const ATTACK_DAMAGE := 25
 const ATTACK_RANGE := 2.2
 const ATTACK_ARC := 115.0
 const ATTACK_HEIGHT := 0.85
-const ATTACK_WINDUP := 0.12
+const ATTACK_ANIMATION := &"punch"
+const ATTACK_ANIMATION_SPEED := 1.65
+const ATTACK_WINDUP := 0.24
 const ATTACK_COOLDOWN := 0.65
 const ATTACK_RECOVERY := 0.15
 const GROUND_ACCEL := 115.0
@@ -70,6 +75,9 @@ enum Role { VICTIM, HUNTER }
 var _anim_player: AnimationPlayer
 var _model: Node3D
 var _skeleton: Skeleton3D
+var _skin_materials: Array[StandardMaterial3D] = []
+var _skin_colors := PackedColorArray()
+var _hit_flash_left := 0.0
 var _anim_names: Dictionary = {}
 var _current_state: StringName = &""
 var _step_hit := KinematicCollision3D.new()
@@ -115,7 +123,11 @@ var role := Role.VICTIM:
 		if is_node_ready():
 			_reset_dash()
 			_apply_role_visuals()
-var health := MAX_HEALTH
+var health := MAX_HEALTH:
+	set(value):
+		if value < health and role == Role.VICTIM:
+			_hit_flash_left = HIT_FLASH_DURATION
+		health = value
 var round_active := false
 
 
@@ -154,6 +166,16 @@ func _apply_role_visuals() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("attack"):
 		request_attack(true)
+
+
+func _process(delta: float) -> void:
+	if _hit_flash_left <= 0.0:
+		return
+	_hit_flash_left = maxf(0.0, _hit_flash_left - delta)
+	var weight := smoothstep(0.0, HIT_FLASH_FADE, _hit_flash_left)
+	var tint := Color.WHITE.lerp(HIT_FLASH_TINT, weight)
+	for index in _skin_materials.size():
+		_skin_materials[index].albedo_color = _skin_colors[index] * tint
 
 
 func _physics_process(delta: float) -> void:
@@ -221,7 +243,7 @@ func _update_attack(delta: float) -> void:
 		_attack_cooldown = ATTACK_COOLDOWN
 		_attack_windup = ATTACK_WINDUP
 		visual.rotation.y = _attack_yaw
-		_play_animation(&"attack")
+		_play_animation(ATTACK_ANIMATION)
 	if _attack_windup > 0.0:
 		_attack_windup = maxf(0.0, _attack_windup - delta)
 		if _attack_windup == 0.0:
@@ -562,7 +584,8 @@ func _play_animation(state: StringName) -> void:
 	if not _anim_names.has(state):
 		return
 	_current_state = state
-	_anim_player.play(state, ANIM_BLEND_TIME)
+	var speed := ATTACK_ANIMATION_SPEED if state == ATTACK_ANIMATION else 1.0
+	_anim_player.play(state, ANIM_BLEND_TIME, speed)
 
 
 ## --- Setup ---------------------------------------------------------------
@@ -598,6 +621,9 @@ func _setup_model() -> void:
 
 
 func _apply_skin(model: Node) -> void:
+	_hit_flash_left = 0.0
+	_skin_materials.clear()
+	_skin_colors.clear()
 	var hunter := role == Role.HUNTER
 	for mi in _find_mesh_instances(model):
 		for s in mi.mesh.get_surface_count():
@@ -610,6 +636,9 @@ func _apply_skin(model: Node) -> void:
 				mat.emission = Color(0.24, 0.015, 0.01)
 				mat.emission_energy_multiplier = 0.4
 			mi.set_surface_override_material(s, mat)
+			if not hunter:
+				_skin_materials.append(mat)
+				_skin_colors.append(mat.albedo_color)
 
 
 static func _find_mesh_instances(node: Node) -> Array[MeshInstance3D]:
@@ -642,7 +671,7 @@ func _merge_animations(scene_res: Resource, lib: AnimationLibrary, skeleton: Ske
 			continue
 		var anim: Animation = src_player.get_animation(src_name).duplicate(true)
 		# Анимации передвижения должны повторяться, а удар и смерть — проигрываться один раз.
-		if mapped not in [&"attack", &"death"]:
+		if mapped not in [&"attack", ATTACK_ANIMATION, &"death"]:
 			anim.loop_mode = Animation.LOOP_LINEAR
 		_retarget_tracks(anim, skeleton, model_root, src_player)
 		lib.add_animation(mapped, anim)

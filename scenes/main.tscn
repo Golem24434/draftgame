@@ -164,6 +164,6 @@ show_percentage = false
 visible = false
 layout_mode = 2
 focus_mode = 0
-text = "Атаковать (ЛКМ)"
+text = "Атаковать (C)"
 
 [editable path="Level/Garbage/Model"]
