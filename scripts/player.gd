@@ -24,7 +24,7 @@ const ANIM_NAMES := {
 	"Shoot": &"shoot",
 }
 
-const WALK_SPEED := 4.5
+const WALK_SPEED := 6.75
 const RUN_SPEED := 8.25
 const HUNTER_RUN_SPEED := 10.5
 const MAX_HEALTH := 100
