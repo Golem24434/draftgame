@@ -20,8 +20,8 @@ const ANIM_NAMES := {
 	"Shoot": &"shoot",
 }
 
-const WALK_SPEED := 3.0
-const RUN_SPEED := 5.5
+const WALK_SPEED := 4.5
+const RUN_SPEED := 8.25
 const GROUND_ACCEL := 115.0
 const AIR_ACCEL := 95.0
 const SPEED_BRAKE := 150.0

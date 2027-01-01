@@ -29,6 +29,7 @@ func _ready() -> void:
 func _follow_player(player: CharacterBody3D) -> void:
 	_player = player
 	$CameraRig.follow(player)
+	$GroundMarker.follow(player)
 
 
 func _find_meshes(n: Node) -> Array:
