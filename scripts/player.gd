@@ -32,6 +32,8 @@ const RISE_GRAVITY := 30.0
 const FALL_GRAVITY := 42.0
 const JUMP_RELEASE_SPEED := 4.2
 const MAX_FALL_SPEED := 15.0
+const FALL_OUT_Y := -2.0
+const RESPAWN_DELAY := 2.0
 const COYOTE_TIME := 0.085
 const JUMP_BUFFER_TIME := 0.10
 const ANIM_BLEND_TIME := 0.15
@@ -65,6 +67,7 @@ var _last_jump_sequence := 0
 var _input_time_left := 0.0
 var _coyote_left := 0.0
 var _jump_buffer_left := 0.0
+var _respawn_time_left := 0.0
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
@@ -74,12 +77,12 @@ var net_animation: StringName = &"idle"
 
 func configure_network(peer_id: int) -> void:
 	_peer_id = peer_id
-	_spawn_position = position
 	net_position = position
 	$StateSync.public_visibility = peer_id != 0
 
 
 func _ready() -> void:
+	_spawn_position = position
 	_setup_model()
 
 
@@ -130,17 +133,31 @@ func _physics_process(delta: float) -> void:
 		_try_step_up(prev, intended)
 	_update_visual(delta)
 	_update_animation()
+	_update_respawn(delta)
 	if _peer_id != 0:
-		if position.y < -8.0:
-			position = _spawn_position
-			velocity = Vector3.ZERO
-			_coyote_left = 0.0
-			_jump_buffer_left = 0.0
-			reset_physics_interpolation()
 		net_position = position
 		net_yaw = visual.rotation.y
 		net_head_yaw = get_head_yaw()
 		net_animation = _current_state
+
+
+func _update_respawn(delta: float) -> void:
+	if _respawn_time_left <= 0.0:
+		# Общая плоскость под картой, независимо от участка или направления падения.
+		if global_position.y < FALL_OUT_Y:
+			_respawn_time_left = RESPAWN_DELAY
+		return
+	_respawn_time_left -= delta
+	if _respawn_time_left > 0.0 and not is_zero_approx(_respawn_time_left):
+		return
+	_respawn_time_left = 0.0
+	position = _spawn_position
+	velocity = Vector3.ZERO
+	_coyote_left = 0.0
+	_jump_buffer_left = 0.0
+	_remote_jump = false
+	_play_animation(&"idle")
+	reset_physics_interpolation()
 
 
 func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bool:
