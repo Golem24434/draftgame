@@ -24,8 +24,17 @@ const WALK_SPEED := 3.0
 const RUN_SPEED := 5.5
 const ACCEL := 14.0
 const DECEL := 16.0
-const JUMP_VELOCITY := 4.6
-const GRAVITY := 18.0
+const AIR_ACCEL := 22.0
+const AIR_DECEL := 20.0
+## Быстрый взлёт и падение, с прежней высотой при удержании (~1.25 м).
+const JUMP_VELOCITY := 8.42
+const RISE_GRAVITY := 30.0
+const FALL_GRAVITY := 42.0
+const JUMP_RELEASE_SPEED := 4.2
+const MAX_FALL_SPEED := 15.0
+const COYOTE_TIME := 0.085
+const JUMP_BUFFER_TIME := 0.10
+const ANIM_BLEND_TIME := 0.15
 const MODEL_SCALE := 0.47
 ## Kenney-модули ставят на порогах дверей планки ~0.2 м — move_and_slide()
 ## их не берёт, поэтому поднимаем тело на эту высоту и пробуем шаг снова.
@@ -51,8 +60,11 @@ var _head_look: MouseHeadLook
 var _remote_input := Vector2.ZERO
 var _remote_running := false
 var _remote_jump := false
+var _remote_jump_held := false
 var _last_jump_sequence := 0
 var _input_time_left := 0.0
+var _coyote_left := 0.0
+var _jump_buffer_left := 0.0
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
@@ -76,55 +88,77 @@ func _physics_process(delta: float) -> void:
 		_apply_network_state(delta)
 		return
 
-	if not is_on_floor():
-		velocity.y -= GRAVITY * delta
-	elif velocity.y < 0.0:
-		velocity.y = -0.1  # прижать к полу перед move_and_slide
+	var was_on_floor := is_on_floor()
 
 	var input_dir: Vector2
 	var running: bool
-	var jumping: bool
+	var jump_pressed: bool
+	var jump_held: bool
 	if _peer_id > 1:
 		_input_time_left = maxf(0.0, _input_time_left - delta)
 		input_dir = _remote_input if _input_time_left > 0.0 else Vector2.ZERO
 		running = _remote_running
-		jumping = _remote_jump
+		jump_pressed = _remote_jump
+		jump_held = _input_time_left > 0.0 and _remote_jump_held
 		_remote_jump = false
 	else:
 		input_dir = read_move_input()
 		running = read_run_input()
-		jumping = read_jump_input()
+		jump_pressed = read_jump_input()
+		jump_held = read_jump_held()
+	var started_jump := _update_jump(delta, was_on_floor, jump_pressed, jump_held)
 	var wish := ISO_RIGHT * input_dir.x + ISO_FORWARD * (-input_dir.y)
 
 	var speed := RUN_SPEED if running else WALK_SPEED
+	var planar := Vector2(velocity.x, velocity.z)
+	var target := Vector2(wish.x, wish.z) * speed
+	var grounded := was_on_floor and not started_jump
+	var accel := ACCEL if grounded else AIR_ACCEL
+	var decel := DECEL if grounded else AIR_DECEL
+	planar = planar.move_toward(target, (decel if wish == Vector3.ZERO else accel) * delta)
+	velocity.x = planar.x
+	velocity.z = planar.y
 	if wish != Vector3.ZERO:
-		var target := wish * speed
-		velocity.x = move_toward(velocity.x, target.x, ACCEL * delta)
-		velocity.z = move_toward(velocity.z, target.z, ACCEL * delta)
 		_facing = wish.normalized()
-	else:
-		velocity.x = move_toward(velocity.x, 0.0, DECEL * delta)
-		velocity.z = move_toward(velocity.z, 0.0, DECEL * delta)
-
-	if jumping and is_on_floor():
-		velocity.y = JUMP_VELOCITY
 
 	var prev := global_position
 	# Намерение фиксируем ДО move_and_slide(): при блокировке он обнуляет
 	# velocity, и после вызова «что хотели» уже не восстановить.
 	var intended := Vector3(velocity.x, 0.0, velocity.z) * delta
 	move_and_slide()
-	_try_step_up(prev, intended)
+	if grounded:
+		_try_step_up(prev, intended)
 	_update_visual(delta)
 	_update_animation()
 	if _peer_id != 0:
 		if position.y < -8.0:
 			position = _spawn_position
 			velocity = Vector3.ZERO
+			_coyote_left = 0.0
+			_jump_buffer_left = 0.0
+			reset_physics_interpolation()
 		net_position = position
 		net_yaw = visual.rotation.y
 		net_head_yaw = get_head_yaw()
 		net_animation = _current_state
+
+
+func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bool:
+	_coyote_left = COYOTE_TIME if grounded else maxf(0.0, _coyote_left - delta)
+	_jump_buffer_left = JUMP_BUFFER_TIME if pressed else maxf(0.0, _jump_buffer_left - delta)
+	if _jump_buffer_left > 0.0 and _coyote_left > 0.0:
+		velocity.y = JUMP_VELOCITY if held else JUMP_RELEASE_SPEED
+		_coyote_left = 0.0
+		_jump_buffer_left = 0.0
+		return true
+	if grounded:
+		velocity.y = -0.1  # прижать к полу перед move_and_slide
+	else:
+		if velocity.y > JUMP_RELEASE_SPEED and not held:
+			velocity.y = JUMP_RELEASE_SPEED
+		var gravity := RISE_GRAVITY if velocity.y > 0.0 else FALL_GRAVITY
+		velocity.y = maxf(velocity.y - gravity * delta, -MAX_FALL_SPEED)
+	return false
 
 
 func read_move_input() -> Vector2:
@@ -143,13 +177,18 @@ func read_jump_input() -> bool:
 	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("jump")
 
 
+func read_jump_held() -> bool:
+	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_pressed("jump")
+
+
 func get_head_yaw() -> float:
 	return _head_look.yaw if _head_look != null else 0.0
 
 
-func receive_input(input: Vector2, running: bool, jump_sequence: int, head_yaw: float) -> void:
+func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, head_yaw: float) -> void:
 	_remote_input = input
 	_remote_running = running
+	_remote_jump_held = jump_held
 	_input_time_left = 0.35
 	if jump_sequence > _last_jump_sequence:
 		_last_jump_sequence = jump_sequence
@@ -160,7 +199,11 @@ func receive_input(input: Vector2, running: bool, jump_sequence: int, head_yaw: 
 
 func _apply_network_state(delta: float) -> void:
 	var weight := 1.0 - exp(-22.0 * delta)
-	position = net_position if position.distance_squared_to(net_position) > 16.0 else position.lerp(net_position, weight)
+	if position.distance_squared_to(net_position) > 16.0:
+		position = net_position
+		reset_physics_interpolation()
+	else:
+		position = position.lerp(net_position, weight)
 	visual.rotation.y = lerp_angle(visual.rotation.y, net_yaw, weight)
 	_play_animation(net_animation)
 	if _head_look != null:
@@ -200,7 +243,7 @@ func _update_visual(delta: float) -> void:
 	var target_yaw := atan2(_facing.x, _facing.z)
 	var current_yaw := visual.rotation.y
 	var diff := wrapf(target_yaw - current_yaw, -PI, PI)
-	visual.rotation.y = current_yaw + diff * minf(1.0, 12.0 * delta)
+	visual.rotation.y = current_yaw + diff * (1.0 - exp(-12.0 * delta))
 
 
 func _update_animation() -> void:
@@ -222,7 +265,7 @@ func _play_animation(state: StringName) -> void:
 	if not _anim_names.has(state):
 		return
 	_current_state = state
-	_anim_player.play(state)
+	_anim_player.play(state, ANIM_BLEND_TIME)
 
 
 ## --- Setup ---------------------------------------------------------------

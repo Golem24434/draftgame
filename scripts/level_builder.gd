@@ -5,6 +5,9 @@ extends Node3D
 const MODULE_DIR := "res://assets/environment/"
 const DOOR_SCENE := preload("res://assets/environment/gate-door.glb")
 const Door := preload("res://scripts/module_door.gd")
+## Центры трёх отдельных квадратных платформ в координатах меша room-large (XZ).
+const SPAWN_PLATFORM_CENTERS := [Vector2(-4.4898, -0.2788), Vector2(-0.4898, -8.2788), Vector2(3.5102, 3.7212)]
+const SPAWN_PLATFORM_HEIGHT_SCALE := 3.0
 
 ## Цепочка модулей от входа к выходу. rot: поворот вокруг Y в четвертях (0..3).
 ## ВАЖНО: у модулей Kenney проёмы смотрят не на все 4 стороны одинаково.
@@ -23,7 +26,7 @@ var _placed: Array[Dictionary] = []
 
 func _ready() -> void:
 	for entry in chain:
-		_placed.append(_spawn(entry))
+		_placed.append(_spawn(entry, _placed.is_empty()))
 	_arrange_chain()
 
 
@@ -34,9 +37,11 @@ func get_spawn_point() -> Vector3:
 	return _placed[0].node.position
 
 
-func _spawn(entry: Dictionary) -> Dictionary:
+func _spawn(entry: Dictionary, is_start: bool) -> Dictionary:
 	var module := load(MODULE_DIR + entry.module + ".glb").instantiate() as Node3D
 	add_child(module)
+	if is_start and entry.module == "room-large":
+		_raise_spawn_platforms(module)
 	_add_collision(module)
 	_tune_materials(module)
 	var g := _global_aabb(module)
@@ -50,6 +55,46 @@ func _spawn(entry: Dictionary) -> Dictionary:
 	else:
 		half = s * 0.5
 	return {"node": module, "half": half}
+
+
+func _raise_spawn_platforms(module: Node3D) -> void:
+	# Платформы и комната импортируются одним мешем. Меняем только вершины
+	# платформ; _add_collision затем строит коллизию по этому же мешу.
+	for mi in _find_mesh_instances(module):
+		var source := mi.mesh as ArrayMesh
+		if source == null:
+			continue
+		var raised := ArrayMesh.new()
+		for surface in source.get_surface_count():
+			var arrays := source.surface_get_arrays(surface)
+			var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			var tangents: PackedFloat32Array = arrays[Mesh.ARRAY_TANGENT]
+			for i in vertices.size():
+				var v := vertices[i]
+				if v.y < -0.001 or v.y > 0.113:
+					continue
+				var xz := Vector2(v.x, v.z)
+				for center: Vector2 in SPAWN_PLATFORM_CENTERS:
+					var offset := (xz - center).abs()
+					if offset.x > 1.23 or offset.y > 1.23:
+						continue
+					vertices[i].y *= SPAWN_PLATFORM_HEIGHT_SCALE
+					normals[i] = (normals[i] * Vector3(1.0, 1.0 / SPAWN_PLATFORM_HEIGHT_SCALE, 1.0)).normalized()
+					if not tangents.is_empty():
+						var t := i * 4
+						var tangent := Vector3(tangents[t], tangents[t + 1] * SPAWN_PLATFORM_HEIGHT_SCALE, tangents[t + 2]).normalized()
+						tangents[t] = tangent.x
+						tangents[t + 1] = tangent.y
+						tangents[t + 2] = tangent.z
+					break
+			arrays[Mesh.ARRAY_VERTEX] = vertices
+			arrays[Mesh.ARRAY_NORMAL] = normals
+			if not tangents.is_empty():
+				arrays[Mesh.ARRAY_TANGENT] = tangents
+			raised.add_surface_from_arrays(source.surface_get_primitive_type(surface), arrays)
+			raised.surface_set_material(surface, source.surface_get_material(surface))
+		mi.mesh = raised
 
 
 func _arrange_chain() -> void:

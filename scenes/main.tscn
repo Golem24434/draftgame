@@ -54,6 +54,7 @@ shape = SubResource("CylinderShape3D_garbage")
 [node name="Players" type="Node3D" parent="."]
 
 [node name="CameraRig" type="Node3D" parent="."]
+physics_interpolation_mode = 2
 script = ExtResource("4_cam")
 
 [node name="Camera" type="Camera3D" parent="CameraRig"]

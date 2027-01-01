@@ -22,12 +22,12 @@ func follow(player: Node3D) -> void:
 		global_position = _target_pos() + offset
 
 
-func _physics_process(delta: float) -> void:
+func _process(delta: float) -> void:
 	if target == null:
 		return
 	var desired := _target_pos() + offset
-	global_position = global_position.lerp(desired, minf(1.0, smooth * delta))
+	global_position = global_position.lerp(desired, 1.0 - exp(-smooth * delta))
 
 
 func _target_pos() -> Vector3:
-	return target.global_position + Vector3(0.0, 1.0, 0.0)
+	return target.get_global_transform_interpolated().origin + Vector3(0.0, 1.0, 0.0)
