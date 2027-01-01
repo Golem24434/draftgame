@@ -3,6 +3,8 @@ extends CharacterBody3D
 
 const MODEL_SCENE: PackedScene = preload("res://assets/characters/character-medium.glb")
 const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-masculine.png")
+const HUNTER_SKIN: Texture2D = preload("res://assets/characters/Skins/zombie-masculine.png")
+const HUNTER_TINT := Color(1.0, 0.45, 0.4)
 const ANIM_DIR := "res://assets/characters/animations/"
 const MouseHeadLook := preload("res://scripts/mouse_head_look.gd")
 const DashTrail := preload("res://scripts/dash_trail.gd")
@@ -23,6 +25,8 @@ const ANIM_NAMES := {
 
 const WALK_SPEED := 4.5
 const RUN_SPEED := 8.25
+const HUNTER_RUN_SPEED := 10.5
+const MAX_HEALTH := 100
 const GROUND_ACCEL := 115.0
 const AIR_ACCEL := 95.0
 const SPEED_BRAKE := 150.0
@@ -50,6 +54,8 @@ const STEP_PROBE_DEPTH := 0.04
 const REMOTE_INPUT_TIMEOUT := 0.35
 const LOCAL_REPLICA_RATE := 44.0
 const REMOTE_REPLICA_RATE := 22.0
+
+enum Role { VICTIM, HUNTER }
 
 @onready var visual: Node3D = $VisualPivot
 
@@ -86,10 +92,13 @@ var net_yaw := 0.0
 var net_head_yaw := 0.0
 var net_animation: StringName = &"idle"
 var net_dashing := false
+var role := Role.VICTIM
+var health := MAX_HEALTH
 
 
-func configure_network(peer_id: int) -> void:
+func configure_network(peer_id: int, assigned_role: Role = Role.VICTIM) -> void:
 	_peer_id = peer_id
+	role = assigned_role
 	net_position = position
 	$StateSync.public_visibility = peer_id != 0
 
@@ -149,6 +158,8 @@ func _simulate_movement(delta: float, input: Vector2, running: bool, jump_presse
 
 
 func _update_dash(delta: float, input: Vector2, grounded: bool, pressed: bool) -> bool:
+	if role == Role.HUNTER:
+		return false
 	_dash_buffer_left = DASH_BUFFER if pressed else maxf(0.0, _dash_buffer_left - delta)
 	if _dash_left <= 0.0:
 		_dash_recovery_left = maxf(0.0, _dash_recovery_left - delta)
@@ -196,7 +207,8 @@ func _update_planar_velocity(input: Vector2, running: bool, grounded: bool, delt
 		velocity.z = 0.0
 		return
 	var current_speed := Vector2(velocity.x, velocity.z).length()
-	var target_speed := input.length() * (RUN_SPEED if running else WALK_SPEED)
+	var run_speed := HUNTER_RUN_SPEED if role == Role.HUNTER else RUN_SPEED
+	var target_speed := input.length() * (run_speed if running else WALK_SPEED)
 	var rate := GROUND_ACCEL if grounded else AIR_ACCEL
 	if target_speed < current_speed:
 		rate = SPEED_BRAKE
@@ -269,7 +281,7 @@ func read_jump_held() -> bool:
 
 
 func read_dash_input() -> bool:
-	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("dash")
+	return role == Role.VICTIM and not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("dash")
 
 
 func get_head_yaw() -> float:
@@ -383,10 +395,11 @@ func _setup_model() -> void:
 
 	var skeleton := _find_typed(model, Skeleton3D) as Skeleton3D
 	if skeleton != null:
-		_dash_trail = DashTrail.new()
-		_dash_trail.name = "DashTrail"
-		add_child(_dash_trail)
-		_dash_trail.setup(MODEL_SCENE, model, skeleton)
+		if role == Role.VICTIM:
+			_dash_trail = DashTrail.new()
+			_dash_trail.name = "DashTrail"
+			add_child(_dash_trail)
+			_dash_trail.setup(MODEL_SCENE, model, skeleton)
 		var head_bone := skeleton.find_bone("Head")
 		if head_bone >= 0:
 			_head_look = MouseHeadLook.new()
@@ -410,11 +423,17 @@ func _setup_model() -> void:
 
 
 func _apply_skin(model: Node) -> void:
+	var hunter := role == Role.HUNTER
 	for mi in _find_mesh_instances(model):
 		for s in mi.mesh.get_surface_count():
 			var base := mi.mesh.surface_get_material(s) as StandardMaterial3D
 			var mat: StandardMaterial3D = base.duplicate() if base else StandardMaterial3D.new()
-			mat.albedo_texture = SKIN_TEXTURE
+			mat.albedo_texture = HUNTER_SKIN if hunter else SKIN_TEXTURE
+			if hunter:
+				mat.albedo_color = HUNTER_TINT
+				mat.emission_enabled = true
+				mat.emission = Color(0.24, 0.015, 0.01)
+				mat.emission_energy_multiplier = 0.4
 			mi.set_surface_override_material(s, mat)
 
 

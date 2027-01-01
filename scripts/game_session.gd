@@ -3,8 +3,10 @@ extends Node
 signal local_player_changed(player: CharacterBody3D)
 
 const PLAYER_SCENE := preload("res://scenes/player.tscn")
+const Player := preload("res://scripts/player.gd")
 const PORT := 7000
 const MAX_PLAYERS := 4
+const MIN_PLAYERS := 2
 const SPAWN_OFFSETS := [
 	Vector3(-4.0, 0.2, -4.0),
 	Vector3(-2.5, 0.2, -5.2),
@@ -19,7 +21,11 @@ const SPAWN_OFFSETS := [
 @onready var _host_button: Button = $Interface/Panel/Bar/Host
 @onready var _join_button: Button = $Interface/Panel/Bar/Join
 @onready var _leave_button: Button = $Interface/Panel/Bar/Leave
+@onready var _start_button: Button = $Interface/Panel/Bar/Start
 @onready var _status: Label = $Interface/Panel/Bar/Status
+@onready var _role_panel: PanelContainer = $Interface/RolePanel
+@onready var _role_label: Label = $Interface/RolePanel/Info/Role
+@onready var _health_bar: ProgressBar = $Interface/RolePanel/Info/Health
 
 var local_player: CharacterBody3D
 var _slots := {}
@@ -27,6 +33,9 @@ var _network_peer: ENetMultiplayerPeer
 var _connection_time := 0.0
 var _jump_sequence := 0
 var _dash_sequence := 0
+var _match_running := false
+var _lobby_count := 0
+var _host_endpoint := ""
 
 
 func _ready() -> void:
@@ -36,7 +45,9 @@ func _ready() -> void:
 	_join_button.pressed.connect(func() -> void: join(_address.text))
 	_address.text_submitted.connect(join)
 	_leave_button.pressed.connect(leave)
-	multiplayer.peer_connected.connect(_spawn_peer)
+	_start_button.pressed.connect(start_match)
+	_health_bar.max_value = Player.MAX_HEALTH
+	multiplayer.peer_connected.connect(_register_peer)
 	multiplayer.peer_disconnected.connect(_remove_peer)
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(func() -> void: _go_offline("Не удалось подключиться"))
@@ -59,12 +70,12 @@ func host() -> void:
 		_status.text = "Не удалось открыть UDP-порт %d" % PORT
 		return
 	_start_network(peer)
-	_spawn_peer(1)
 	var addresses := Array(IP.get_local_addresses())
 	var ipv4 := addresses.filter(func(address: String) -> bool:
 		return address.is_valid_ip_address() and ":" not in address and not address.begins_with("127.")
 	)
-	_status.text = "Хост • %s • UDP %d" % [", ".join(ipv4) if not ipv4.is_empty() else "127.0.0.1", PORT]
+	_host_endpoint = "Хост • %s • UDP %d" % [", ".join(ipv4) if not ipv4.is_empty() else "127.0.0.1", PORT]
+	_register_peer(1)
 
 
 func join(address: String) -> void:
@@ -102,12 +113,15 @@ func _go_offline(message: String) -> void:
 	_connection_time = 0.0
 	_jump_sequence = 0
 	_dash_sequence = 0
+	_match_running = false
+	_lobby_count = 0
 	_slots.clear()
 	_clear_players()
-	var player := _make_player([0, 0])
+	var player := _make_player([0, 0, Player.Role.VICTIM])
 	_players.add_child(player)
 	_set_local_player(player)
 	_set_buttons(false)
+	_start_button.hide()
 	_status.text = message
 
 
@@ -131,32 +145,76 @@ func _make_player(data: Array) -> CharacterBody3D:
 	var peer_id: int = data[0]
 	player.name = str(peer_id)
 	player.position = _level.get_spawn_point() + SPAWN_OFFSETS[data[1]]
-	player.configure_network(peer_id)
+	player.configure_network(peer_id, data[2])
 	return player
 
 
-func _spawn_peer(peer_id: int) -> void:
+func _register_peer(peer_id: int) -> void:
 	if _network_peer == null or not multiplayer.is_server() or _slots.has(peer_id):
 		return
 	for slot in MAX_PLAYERS:
 		if slot not in _slots.values():
 			_slots[peer_id] = slot
-			var player := _spawner.spawn([peer_id, slot]) as CharacterBody3D
-			if peer_id == 1:
-				_set_local_player(player)
+			_broadcast_lobby()
 			return
+
+
+func start_match() -> void:
+	if _network_peer == null or not multiplayer.is_server() or _match_running or _slots.size() < MIN_PLAYERS:
+		return
+	_match_running = true
+	_network_peer.refuse_new_connections = true
+	for peer_id in _slots:
+		var role := Player.Role.HUNTER if peer_id == 1 else Player.Role.VICTIM
+		var player := _spawner.spawn([peer_id, _slots[peer_id], role]) as CharacterBody3D
+		if peer_id == 1:
+			_set_local_player(player)
+	_broadcast_lobby()
 
 
 func _remove_peer(peer_id: int) -> void:
 	if not _slots.erase(peer_id):
 		return
-	var player := _players.get_node_or_null(str(peer_id))
-	if player != null:
-		player.queue_free()
+	if _match_running and _slots.size() < MIN_PLAYERS:
+		_match_running = false
+		_network_peer.refuse_new_connections = false
+		_clear_players()
+	else:
+		var player := _players.get_node_or_null(str(peer_id))
+		if player != null:
+			player.queue_free()
+	_broadcast_lobby()
+
+
+func _broadcast_lobby() -> void:
+	_update_lobby(_slots.size(), _match_running)
+	if _slots.size() > 1:
+		_receive_lobby.rpc(_lobby_count, _match_running)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_lobby(player_count: int, started: bool) -> void:
+	_update_lobby(player_count, started)
+
+
+func _update_lobby(player_count: int, started: bool) -> void:
+	_lobby_count = player_count
+	_match_running = started
+	var hosting := multiplayer.is_server()
+	_start_button.visible = hosting and not started and player_count >= MIN_PLAYERS
+	var state := "Игра началась"
+	if not started:
+		if player_count < MIN_PLAYERS:
+			state = "Ожидание игроков (%d/%d)" % [player_count, MIN_PLAYERS]
+		else:
+			state = "Игроков: %d • %s" % [player_count, "можно начать" if hosting else "ждём старта от хоста"]
+	_status.text = "%s • %s" % [state, _host_endpoint] if hosting else state
 
 
 func _on_connected() -> void:
-	_status.text = "Подключено • %s" % _address.text.strip_edges()
+	_connection_time = 0.0
+	if _lobby_count == 0:
+		_status.text = "Подключено • ждём старта от хоста"
 
 
 func _on_player_spawned(player: Node) -> void:
@@ -167,10 +225,18 @@ func _on_player_spawned(player: Node) -> void:
 
 func _set_local_player(player: CharacterBody3D) -> void:
 	local_player = player
+	_role_panel.visible = player != null and _network_peer != null
+	if _role_panel.visible:
+		var victim: bool = player.role == Player.Role.VICTIM
+		_role_label.text = "Жертва" if victim else "Охотник"
+		_health_bar.visible = victim
+		_health_bar.value = player.health
 	local_player_changed.emit(player)
 
 
 func _process(delta: float) -> void:
+	if _role_panel.visible and _health_bar.visible and is_instance_valid(local_player):
+		_health_bar.value = local_player.health
 	if _connection_time > 0.0:
 		_connection_time -= delta
 		if _connection_time <= 0.0:

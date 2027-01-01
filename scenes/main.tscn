@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/level_builder.gd" id="2_level"]
@@ -35,6 +35,12 @@ size = Vector2(1.35, 1.35)
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_ground_marker"]
 resource_local_to_scene = true
 shader = ExtResource("7_marker_shader")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_health_background"]
+bg_color = Color(0.16, 0.07, 0.08, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_health_fill"]
+bg_color = Color(0.7, 0.12, 0.18, 1)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -117,7 +123,35 @@ text = "Подключиться"
 focus_mode = 0
 text = "Выйти из сети"
 
+[node name="Start" type="Button" parent="Session/Interface/Panel/Bar"]
+visible = false
+focus_mode = 0
+text = "Начать игру"
+
 [node name="Status" type="Label" parent="Session/Interface/Panel/Bar"]
 text = "Одиночная игра"
+
+[node name="RolePanel" type="PanelContainer" parent="Session/Interface"]
+visible = false
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -76.0
+offset_right = 232.0
+offset_bottom = -12.0
+grow_vertical = 0
+
+[node name="Info" type="VBoxContainer" parent="Session/Interface/RolePanel"]
+layout_mode = 2
+
+[node name="Role" type="Label" parent="Session/Interface/RolePanel/Info"]
+layout_mode = 2
+
+[node name="Health" type="ProgressBar" parent="Session/Interface/RolePanel/Info"]
+custom_minimum_size = Vector2(220, 22)
+layout_mode = 2
+theme_override_styles/background = SubResource("StyleBoxFlat_health_background")
+theme_override_styles/fill = SubResource("StyleBoxFlat_health_fill")
+value = 100.0
 
 [editable path="Level/Garbage/Model"]
