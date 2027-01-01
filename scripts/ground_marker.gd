@@ -22,7 +22,7 @@ func follow(player: CharacterBody3D) -> void:
 
 func _physics_process(_delta: float) -> void:
 	_has_surface = false
-	if not is_instance_valid(_player):
+	if not is_instance_valid(_player) or not _player.is_inside_tree():
 		return
 	var excluded: Array[RID] = []
 	for node in get_tree().get_nodes_in_group("player"):
@@ -41,7 +41,7 @@ func _physics_process(_delta: float) -> void:
 
 
 func _process(_delta: float) -> void:
-	if not _has_surface or not is_instance_valid(_player):
+	if not _has_surface or not is_instance_valid(_player) or not _player.is_inside_tree():
 		hide()
 		return
 	# Берём отрисовываемые X/Z, чтобы метка не дрожала между физическими тиками.

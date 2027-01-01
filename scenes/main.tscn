@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=17 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/level_builder.gd" id="2_level"]
@@ -36,6 +36,25 @@ bg_color = Color(0.16, 0.07, 0.08, 1)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_health_fill"]
 bg_color = Color(0.7, 0.12, 0.18, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_join_card"]
+content_margin_left = 32.0
+content_margin_top = 26.0
+content_margin_right = 32.0
+content_margin_bottom = 26.0
+bg_color = Color(0.05, 0.09, 0.14, 0.98)
+border_width_top = 2
+border_color = Color(0.27, 0.76, 0.80, 1)
+corner_radius_top_left = 7
+corner_radius_top_right = 7
+corner_radius_bottom_left = 7
+corner_radius_bottom_right = 7
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_join_track"]
+bg_color = Color(0.12, 0.20, 0.27, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_join_fill"]
+bg_color = Color(0.28, 0.79, 0.79, 1)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -86,7 +105,6 @@ offset_top = 12.0
 theme_override_constants/separation = 8
 
 [node name="Host" type="Button" parent="Session/Interface/Panel/Bar"]
-focus_mode = 0
 text = "Создать игру"
 
 [node name="Address" type="LineEdit" parent="Session/Interface/Panel/Bar"]
@@ -96,20 +114,21 @@ placeholder_text = "IP хоста"
 select_all_on_focus = true
 
 [node name="Join" type="Button" parent="Session/Interface/Panel/Bar"]
-focus_mode = 0
 text = "Подключиться"
 
 [node name="Leave" type="Button" parent="Session/Interface/Panel/Bar"]
-focus_mode = 0
 text = "Выйти из сети"
 
 [node name="Start" type="Button" parent="Session/Interface/Panel/Bar"]
 visible = false
-focus_mode = 0
 text = "Начать игру"
 
 [node name="Status" type="Label" parent="Session/Interface/Panel/Bar"]
 text = "Одиночная игра"
+
+[node name="KeyboardHint" type="Label" parent="Session/Interface/Panel/Bar"]
+theme_override_colors/font_color = Color(0.57, 0.70, 0.78, 1)
+text = "   Tab — меню · Enter — выбор · Esc — обратно"
 
 [node name="RolePanel" type="PanelContainer" parent="Session/Interface"]
 visible = false
@@ -130,7 +149,6 @@ layout_mode = 2
 [node name="ClassPicker" type="OptionButton" parent="Session/Interface/RolePanel/Info"]
 visible = false
 layout_mode = 2
-focus_mode = 0
 
 [node name="Health" type="ProgressBar" parent="Session/Interface/RolePanel/Info"]
 custom_minimum_size = Vector2(220, 22)
@@ -140,8 +158,59 @@ theme_override_styles/fill = SubResource("StyleBoxFlat_health_fill")
 value = 100.0
 show_percentage = false
 
-[node name="Attack" type="Button" parent="Session/Interface/RolePanel/Info"]
+[node name="Attack" type="Label" parent="Session/Interface/RolePanel/Info"]
 visible = false
 layout_mode = 2
-focus_mode = 0
-text = "Атаковать (C)"
+text = "C — удар"
+
+[node name="JoinOverlay" type="Control" parent="Session/Interface"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Shade" type="ColorRect" parent="Session/Interface/JoinOverlay"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.025, 0.045, 0.075, 0.95)
+
+[node name="Center" type="CenterContainer" parent="Session/Interface/JoinOverlay"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+
+[node name="Card" type="PanelContainer" parent="Session/Interface/JoinOverlay/Center"]
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_join_card")
+
+[node name="Content" type="VBoxContainer" parent="Session/Interface/JoinOverlay/Center/Card"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="Tag" type="Label" parent="Session/Interface/JoinOverlay/Center/Card/Content"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.28, 0.79, 0.79, 1)
+text = "DRAFTGAME  /  СЕТЕВОЙ ВХОД"
+
+[node name="Title" type="Label" parent="Session/Interface/JoinOverlay/Center/Card/Content"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 25
+text = "Подключение к хосту"
+
+[node name="Progress" type="ProgressBar" parent="Session/Interface/JoinOverlay/Center/Card/Content"]
+custom_minimum_size = Vector2(0, 5)
+layout_mode = 2
+theme_override_styles/background = SubResource("StyleBoxFlat_join_track")
+theme_override_styles/fill = SubResource("StyleBoxFlat_join_fill")
+max_value = 1.0
+step = 0.0
+show_percentage = false
+
+[node name="Hint" type="Label" parent="Session/Interface/JoinOverlay/Center/Card/Content"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.57, 0.70, 0.78, 1)
+text = "Управление включится автоматически · Esc — отмена"

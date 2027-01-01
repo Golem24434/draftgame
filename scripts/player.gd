@@ -6,9 +6,9 @@ const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-mas
 const HUNTER_SKIN: Texture2D = preload("res://assets/characters/Skins/zombie-masculine.png")
 const HUNTER_TINT := Color(1.0, 0.45, 0.4)
 const ANIM_DIR := "res://assets/characters/animations/"
-const MouseHeadLook := preload("res://scripts/mouse_head_look.gd")
 const DashTrail := preload("res://scripts/dash_trail.gd")
-const ATTACK_SLASH := preload("res://addons/edgeflux_fx/presets/3d/slash_crescent_azure.tscn")
+const ATTACK_SLASH := preload("res://addons/edgeflux_fx/presets/3d/slash_wide_azure.tscn")
+const WIDE_SLASH_ARC_MULTIPLIER := 1.6
 
 ## Маппинг имён анимаций в файлах Kenney -> внутренние имена состояний.
 const ANIM_NAMES := {
@@ -72,13 +72,13 @@ enum Role { VICTIM, HUNTER }
 
 @onready var visual: Node3D = $VisualPivot
 
+static var _shared_animations: AnimationLibrary
 var _anim_player: AnimationPlayer
 var _model: Node3D
 var _skeleton: Skeleton3D
 var _skin_materials: Array[StandardMaterial3D] = []
 var _skin_colors := PackedColorArray()
 var _hit_flash_left := 0.0
-var _anim_names: Dictionary = {}
 var _current_state: StringName = &""
 var _step_hit := KinematicCollision3D.new()
 var _simulated_input := false
@@ -86,7 +86,6 @@ var _simulated_dir := Vector2.ZERO
 var _simulated_run := false
 var _peer_id := 0
 var _spawn_position: Vector3
-var _head_look: MouseHeadLook
 var _remote_input := Vector2.ZERO
 var _remote_running := false
 var _remote_jump := false
@@ -94,6 +93,9 @@ var _remote_jump_held := false
 var _last_jump_sequence := 0
 var _remote_dash := false
 var _last_dash_sequence := 0
+var _remote_attack := false
+var _last_attack_sequence := 0
+var _facing_yaw := 0.0
 var _input_time_left := 0.0
 var _coyote_left := 0.0
 var _jump_buffer_left := 0.0
@@ -112,7 +114,6 @@ var _attack_windup := 0.0
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
-var net_head_yaw := 0.0
 var net_animation: StringName = &"idle"
 var net_dashing := false
 var role := Role.VICTIM:
@@ -122,6 +123,9 @@ var role := Role.VICTIM:
 		role = value
 		if is_node_ready():
 			_reset_dash()
+			_attack_queued = false
+			_attack_windup = 0.0
+			_attack_cooldown = 0.0
 			_apply_role_visuals()
 var health := MAX_HEALTH:
 	set(value):
@@ -157,15 +161,9 @@ func _apply_role_visuals() -> void:
 		_attack_slash.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		_attack_slash.autoplay = false
 		_attack_slash.radius = ATTACK_RANGE
-		_attack_slash.arc_degrees = ATTACK_ARC
-		_attack_slash.band = 0.65
+		_attack_slash.arc_degrees = ATTACK_ARC / WIDE_SLASH_ARC_MULTIPLIER
 		_attack_slash.light_enabled = false
 		add_child(_attack_slash)
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("attack"):
-		request_attack(true)
 
 
 func _process(delta: float) -> void:
@@ -180,7 +178,6 @@ func _process(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	if _peer_id != 0 and not multiplayer.is_server():
-		_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
 		_apply_network_state(delta)
 		return
 
@@ -189,52 +186,34 @@ func _physics_process(delta: float) -> void:
 	elif _peer_id > 1:
 		_simulate_remote_input(delta)
 	else:
-		_simulate_movement(delta, read_move_input(), read_run_input(), read_jump_input(), read_jump_held(), read_dash_input())
+		var input := read_move_input()
+		_update_facing_intent(input, read_attack_input())
+		_simulate_movement(delta, input, read_run_input(), read_jump_input(), read_jump_held(), read_dash_input())
 	if health > 0:
 		_update_respawn(delta)
 		_update_attack(delta)
 	if _peer_id != 0:
 		net_position = position
 		net_yaw = visual.rotation.y
-		net_head_yaw = get_head_yaw()
 		net_animation = _current_state
 		net_dashing = _dash_left > 0.0
 
 
-func can_attack() -> bool:
-	return _peer_id == multiplayer.get_unique_id() and _attack_available()
-
-
 func _attack_available() -> bool:
-	return round_active and role == Role.HUNTER and _attack_cooldown <= 0.0 and _respawn_time_left <= 0.0
+	return role == Role.HUNTER and health > 0 and _attack_cooldown <= 0.0 and _respawn_time_left <= 0.0
 
 
-func request_attack(aim_at_cursor := false) -> void:
-	if not can_attack():
-		return
-	var yaw := _cursor_attack_yaw() if aim_at_cursor else visual.rotation.y
-	if multiplayer.is_server():
-		_queue_attack(yaw)
-	else:
-		_attack_cooldown = ATTACK_COOLDOWN
-		_submit_attack.rpc_id(1, yaw)
-
-
-@rpc("any_peer", "call_remote", "reliable")
-func _submit_attack(yaw: float) -> void:
-	if multiplayer.is_server() and multiplayer.get_remote_sender_id() == _peer_id and is_finite(yaw):
-		_queue_attack(yaw)
-
-
-func _queue_attack(yaw: float) -> void:
-	if _attack_available():
+func _update_facing_intent(input: Vector2, attack_pressed: bool) -> void:
+	if not input.is_zero_approx():
+		_facing_yaw = atan2(input.x, input.y)
+	if attack_pressed and _attack_available():
 		_attack_queued = true
-		_attack_yaw = wrapf(yaw, -PI, PI)
+		_attack_yaw = _facing_yaw
 
 
 func _update_attack(delta: float) -> void:
 	_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
-	if not round_active or _respawn_time_left > 0.0:
+	if role != Role.HUNTER or _respawn_time_left > 0.0:
 		_attack_queued = false
 		_attack_windup = 0.0
 		return
@@ -250,27 +229,16 @@ func _update_attack(delta: float) -> void:
 			_strike()
 
 
-func _cursor_attack_yaw() -> float:
-	var viewport := get_viewport()
-	var camera := viewport.get_camera_3d()
-	var cursor := viewport.get_mouse_position()
-	if camera == null or not viewport.get_visible_rect().has_point(cursor):
-		return visual.rotation.y
-	var origin := global_position + Vector3.UP * ATTACK_HEIGHT
-	var hit: Variant = Plane(Vector3.UP, origin.y).intersects_ray(
-		camera.project_ray_origin(cursor), camera.project_ray_normal(cursor))
-	if hit != null:
-		var direction: Vector3 = hit - origin
-		if direction.length_squared() > 0.04:
-			return atan2(direction.x, direction.z)
-	return visual.rotation.y
-
-
 func _strike() -> void:
 	var origin := global_position + Vector3.UP * ATTACK_HEIGHT
-	var yaw := visual.rotation.y
+	var yaw := _attack_yaw
 	var forward := Vector3(sin(yaw), 0.0, cos(yaw))
-	_play_attack_slash.rpc(origin, yaw)
+	if _peer_id == 0:
+		_play_attack_slash(origin, yaw)
+	else:
+		_play_attack_slash.rpc(origin, yaw)
+	if not round_active:
+		return
 	for body in get_parent().get_children():
 		if body == self or not body.is_in_group("player") or body.role != Role.VICTIM or body.health <= 0:
 			continue
@@ -314,9 +282,12 @@ func _simulate_remote_input(delta: float) -> void:
 	var has_input := _input_time_left > 0.0
 	var jump_pressed := _remote_jump
 	var dash_pressed := _remote_dash
+	var input := _remote_input if has_input else Vector2.ZERO
+	_update_facing_intent(input, has_input and _remote_attack)
 	_remote_jump = false
 	_remote_dash = false
-	_simulate_movement(delta, _remote_input if has_input else Vector2.ZERO,
+	_remote_attack = false
+	_simulate_movement(delta, input,
 		_remote_running, has_input and jump_pressed, has_input and _remote_jump_held, has_input and dash_pressed)
 
 
@@ -416,6 +387,7 @@ func reset_round(active: bool) -> void:
 	round_active = active
 	health = MAX_HEALTH
 	visual.rotation.y = 0.0
+	_facing_yaw = 0.0
 	_input_time_left = 0.0
 	_reset_at_spawn()
 
@@ -428,6 +400,7 @@ func _reset_at_spawn() -> void:
 	_coyote_left = 0.0
 	_jump_buffer_left = 0.0
 	_remote_jump = false
+	_remote_attack = false
 	_attack_queued = false
 	_attack_windup = 0.0
 	_attack_cooldown = 0.0
@@ -466,7 +439,7 @@ func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bo
 func read_move_input() -> Vector2:
 	if _simulated_input:
 		return _simulated_dir
-	if get_viewport().gui_get_focus_owner() is LineEdit:
+	if get_viewport().gui_get_focus_owner() != null:
 		return Vector2.ZERO
 	return Input.get_vector("move_left", "move_right", "move_up", "move_down")
 
@@ -476,22 +449,22 @@ func read_run_input() -> bool:
 
 
 func read_jump_input() -> bool:
-	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("jump")
+	return get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("jump")
 
 
 func read_jump_held() -> bool:
-	return not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_pressed("jump")
+	return get_viewport().gui_get_focus_owner() == null and Input.is_action_pressed("jump")
 
 
 func read_dash_input() -> bool:
-	return role == Role.VICTIM and not (get_viewport().gui_get_focus_owner() is LineEdit) and Input.is_action_just_pressed("dash")
+	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("dash")
 
 
-func get_head_yaw() -> float:
-	return _head_look.yaw if _head_look != null else 0.0
+func read_attack_input() -> bool:
+	return role == Role.HUNTER and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("attack")
 
 
-func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, head_yaw: float) -> void:
+func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:
 	_remote_input = input
 	_remote_running = running
 	_remote_jump_held = jump_held
@@ -502,8 +475,9 @@ func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held:
 	if dash_sequence > _last_dash_sequence:
 		_last_dash_sequence = dash_sequence
 		_remote_dash = true
-	if _head_look != null:
-		_head_look.remote_yaw = clampf(head_yaw, -MouseHeadLook.MAX_YAW, MouseHeadLook.MAX_YAW)
+	if attack_sequence > _last_attack_sequence:
+		_last_attack_sequence = attack_sequence
+		_remote_attack = true
 
 
 func _apply_network_state(delta: float) -> void:
@@ -517,8 +491,6 @@ func _apply_network_state(delta: float) -> void:
 		position = position.lerp(net_position, weight)
 	visual.rotation.y = lerp_angle(visual.rotation.y, net_yaw, weight)
 	_play_animation(net_animation)
-	if _head_look != null:
-		_head_look.remote_yaw = net_head_yaw
 
 
 func _update_dash_trail(active: bool, delta: float) -> void:
@@ -581,7 +553,7 @@ func _update_animation(planar_speed: float) -> void:
 func _play_animation(state: StringName) -> void:
 	if state == _current_state:
 		return
-	if not _anim_names.has(state):
+	if not _anim_player.has_animation(state):
 		return
 	_current_state = state
 	var speed := ATTACK_ANIMATION_SPEED if state == ATTACK_ANIMATION else 1.0
@@ -597,25 +569,17 @@ func _setup_model() -> void:
 	visual.add_child(_model)
 
 	_skeleton = _find_typed(_model, Skeleton3D) as Skeleton3D
-	if _skeleton != null:
-		var head_bone := _skeleton.find_bone("Head")
-		if head_bone >= 0:
-			_head_look = MouseHeadLook.new()
-			_head_look.facing_pivot = visual
-			_head_look.head_bone = head_bone
-			_head_look.use_mouse = _peer_id == 0 or _peer_id == multiplayer.get_unique_id()
-			_skeleton.add_child(_head_look)
-
 	_anim_player = AnimationPlayer.new()
 	_anim_player.name = "AnimPlayer"
 	_model.add_child(_anim_player)
-	var lib := AnimationLibrary.new()
-	_anim_player.add_animation_library("", lib)
+	# Пути к костям одинаковы у всех экземпляров модели; треки собираются один раз.
+	if _shared_animations == null:
+		_shared_animations = AnimationLibrary.new()
+		for path in _anim_files():
+			_merge_animations(load(path), _shared_animations, _skeleton, _model)
+	_anim_player.add_animation_library("", _shared_animations)
 
-	for path in _anim_files():
-		_merge_animations(load(path), lib, _skeleton, _model)
-
-	if _anim_names.has(&"idle"):
+	if _anim_player.has_animation(&"idle"):
 		_anim_player.play(&"idle")
 		_current_state = &"idle"
 
@@ -675,7 +639,6 @@ func _merge_animations(scene_res: Resource, lib: AnimationLibrary, skeleton: Ske
 			anim.loop_mode = Animation.LOOP_LINEAR
 		_retarget_tracks(anim, skeleton, model_root, src_player)
 		lib.add_animation(mapped, anim)
-		_anim_names[mapped] = true
 	scene.free()
 
 

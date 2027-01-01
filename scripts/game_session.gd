@@ -7,6 +7,8 @@ const Player := preload("res://scripts/player.gd")
 const PORT := 7000
 const MAX_PLAYERS := 4
 const MIN_PLAYERS := 2
+const JOIN_SETTLE_TIME := 0.55
+const JOIN_SETTLE_TICKS := 8
 const SPAWN_OFFSETS := [
 	Vector3(-4.0, 0.2, -4.0),
 	Vector3(-2.5, 0.2, -5.2),
@@ -27,7 +29,10 @@ const SPAWN_OFFSETS := [
 @onready var _role_label: Label = $Interface/RolePanel/Info/Role
 @onready var _role_picker: OptionButton = $Interface/RolePanel/Info/ClassPicker
 @onready var _health_bar: ProgressBar = $Interface/RolePanel/Info/Health
-@onready var _attack_button: Button = $Interface/RolePanel/Info/Attack
+@onready var _attack_hint: Label = $Interface/RolePanel/Info/Attack
+@onready var _join_overlay: Control = $Interface/JoinOverlay
+@onready var _join_title: Label = $Interface/JoinOverlay/Center/Card/Content/Title
+@onready var _join_progress: ProgressBar = $Interface/JoinOverlay/Center/Card/Content/Progress
 
 var local_player: CharacterBody3D
 var _slots := {}
@@ -35,6 +40,11 @@ var _network_peer: ENetMultiplayerPeer
 var _connection_time := 0.0
 var _jump_sequence := 0
 var _dash_sequence := 0
+var _attack_sequence := 0
+var _joining := false
+var _join_settle_left := JOIN_SETTLE_TIME
+var _join_ticks := 0
+var _join_fade: Tween
 var _match_running := false
 var _lobby_count := 0
 var _host_endpoint := ""
@@ -48,7 +58,6 @@ func _ready() -> void:
 	_address.text_submitted.connect(join)
 	_leave_button.pressed.connect(leave)
 	_start_button.pressed.connect(start_match)
-	_attack_button.pressed.connect(_request_local_attack)
 	_role_picker.add_item("Жертва", Player.Role.VICTIM)
 	_role_picker.add_item("Охотник", Player.Role.HUNTER)
 	_role_picker.item_selected.connect(_choose_role)
@@ -66,6 +75,18 @@ func _ready() -> void:
 		if arg.begins_with("--join="):
 			join.call_deferred(arg.trim_prefix("--join="))
 			break
+
+
+func _input(event: InputEvent) -> void:
+	if _joining:
+		if event.is_action_pressed("ui_cancel"):
+			leave()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_cancel"):
+		var focused := get_viewport().gui_get_focus_owner()
+		if focused != null:
+			focused.release_focus()
+			get_viewport().set_input_as_handled()
 
 
 func host() -> void:
@@ -97,6 +118,13 @@ func join(address: String) -> void:
 		return
 	_start_network(peer)
 	_connection_time = 8.0
+	_joining = true
+	_join_settle_left = JOIN_SETTLE_TIME
+	_join_ticks = 0
+	_join_overlay.modulate.a = 1.0
+	_join_title.text = "Подключение к хосту"
+	_join_progress.value = 0.0
+	_join_overlay.show()
 	_status.text = "Подключение к %s…" % address
 
 
@@ -119,6 +147,12 @@ func _go_offline(message: String) -> void:
 	_connection_time = 0.0
 	_jump_sequence = 0
 	_dash_sequence = 0
+	_attack_sequence = 0
+	_joining = false
+	if _join_fade != null:
+		_join_fade.kill()
+		_join_fade = null
+	_join_overlay.hide()
 	_match_running = false
 	_lobby_count = 0
 	_slots.clear()
@@ -139,7 +173,9 @@ func _clear_players() -> void:
 
 
 func _set_buttons(online: bool) -> void:
-	_address.release_focus()
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused != null:
+		focused.release_focus()
 	_address.editable = not online
 	_host_button.disabled = online
 	_join_button.disabled = online
@@ -170,6 +206,7 @@ func _register_peer(peer_id: int) -> void:
 
 
 func start_match() -> void:
+	_start_button.release_focus()
 	if _network_peer == null or not multiplayer.is_server() or _match_running or _slots.size() < MIN_PLAYERS:
 		return
 	if _count_hunters() != 1:
@@ -197,10 +234,13 @@ func _remove_peer(peer_id: int) -> void:
 
 
 func _choose_role(index: int) -> void:
-	if _match_running or _network_peer == null or not is_instance_valid(local_player):
+	if _match_running or not is_instance_valid(local_player):
 		return
 	var selected := _role_picker.get_item_id(index)
-	if multiplayer.is_server():
+	_role_picker.release_focus()
+	if _network_peer == null:
+		local_player.role = selected
+	elif multiplayer.is_server():
 		_set_peer_role(multiplayer.get_unique_id(), selected)
 	else:
 		_submit_role.rpc_id(1, selected)
@@ -261,26 +301,22 @@ func _update_lobby(player_count: int, hunters: int, started: bool) -> void:
 
 
 func _on_connected() -> void:
+	if _joining:
+		_join_title.text = "Синхронизация игроков"
 	if _lobby_count == 0:
 		_status.text = "Подключено • загружаем игрока"
 
 
 func _on_player_spawned(player: Node) -> void:
 	if player.name == str(multiplayer.get_unique_id()):
-		_connection_time = 0.0
 		_set_local_player(player as CharacterBody3D)
 
 
 func _set_local_player(player: CharacterBody3D) -> void:
 	local_player = player
-	_role_panel.visible = player != null and _network_peer != null
+	_role_panel.visible = player != null
 	_update_role_hud()
 	local_player_changed.emit(player)
-
-
-func _request_local_attack() -> void:
-	if is_instance_valid(local_player):
-		local_player.request_attack()
 
 
 func _update_role_hud() -> void:
@@ -292,26 +328,48 @@ func _update_role_hud() -> void:
 	if _role_picker.selected != role_index:
 		_role_picker.select(role_index)
 	_health_bar.visible = victim
-	_attack_button.visible = _match_running and not victim
+	_attack_hint.visible = not victim
+	_attack_hint.text = "C — удар" if _match_running else "C — тренировочный удар"
 	if victim:
 		var health: int = local_player.health
 		_health_bar.value = health
 		_role_label.text = "Жертва • %d / %d HP" % [health, Player.MAX_HEALTH] if health > 0 else "Жертва • вы выбыли"
 	else:
 		_role_label.text = "Охотник"
-		_attack_button.disabled = not local_player.can_attack()
 
 
 func _process(delta: float) -> void:
 	_update_role_hud()
+	if _joining and _join_fade == null:
+		if is_instance_valid(local_player) and _lobby_count > 0:
+			_connection_time = 0.0
+			_join_title.text = "Подготовка управления"
+			_join_settle_left = maxf(0.0, _join_settle_left - delta)
+			_join_progress.value = 0.55 + 0.45 * (1.0 - _join_settle_left / JOIN_SETTLE_TIME)
+			if _join_settle_left == 0.0 and _join_ticks >= JOIN_SETTLE_TICKS:
+				_join_fade = create_tween()
+				_join_fade.tween_property(_join_overlay, "modulate:a", 0.0, 0.22)
+				_join_fade.tween_callback(_finish_join)
+		else:
+			_join_progress.value = move_toward(_join_progress.value, 0.52, delta * 0.4)
 	if _connection_time > 0.0:
 		_connection_time -= delta
 		if _connection_time <= 0.0:
 			_go_offline("Хост не ответил")
 
 
+func _finish_join() -> void:
+	_join_overlay.hide()
+	_join_fade = null
+	_joining = false
+
+
 func _physics_process(_delta: float) -> void:
-	if local_player == null or _network_peer == null or multiplayer.is_server():
+	if _joining:
+		if is_instance_valid(local_player) and _lobby_count > 0:
+			_join_ticks += 1
+		return
+	if not is_instance_valid(local_player) or _network_peer == null or multiplayer.is_server():
 		return
 	var input: Vector2 = local_player.read_move_input()
 	var running: bool = local_player.read_run_input()
@@ -319,14 +377,16 @@ func _physics_process(_delta: float) -> void:
 		_jump_sequence += 1
 	if local_player.read_dash_input():
 		_dash_sequence += 1
-	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, local_player.get_head_yaw())
+	if local_player.read_attack_input():
+		_attack_sequence += 1
+	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, head_yaw: float) -> void:
-	if not multiplayer.is_server() or not input.is_finite() or not is_finite(head_yaw):
+func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:
+	if not multiplayer.is_server() or not input.is_finite():
 		return
 	var peer_id := multiplayer.get_remote_sender_id()
 	var player := _players.get_node_or_null(str(peer_id))
 	if player != null:
-		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, dash_sequence, head_yaw)
+		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, dash_sequence, attack_sequence)
