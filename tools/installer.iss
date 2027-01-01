@@ -22,6 +22,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "..\export\windows\AnimatedV.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\export\windows\Godot-License.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\addons\edgeflux_fx\LICENSE"; DestDir: "{app}"; DestName: "Edgeflux-License.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\AnimatedV"; Filename: "{app}\AnimatedV.exe"

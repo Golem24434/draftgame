@@ -25,6 +25,12 @@ properties/4/replication_mode = 1
 properties/5/path = NodePath(".:health")
 properties/5/spawn = true
 properties/5/replication_mode = 2
+properties/6/path = NodePath(".:role")
+properties/6/spawn = true
+properties/6/replication_mode = 2
+properties/7/path = NodePath(".:round_active")
+properties/7/spawn = true
+properties/7/replication_mode = 2
 
 [node name="Player" type="CharacterBody3D" groups=["player"]]
 floor_snap_length = 0.16

@@ -8,6 +8,7 @@ const HUNTER_TINT := Color(1.0, 0.45, 0.4)
 const ANIM_DIR := "res://assets/characters/animations/"
 const MouseHeadLook := preload("res://scripts/mouse_head_look.gd")
 const DashTrail := preload("res://scripts/dash_trail.gd")
+const ATTACK_SLASH := preload("res://addons/edgeflux_fx/presets/3d/slash_crescent_azure.tscn")
 
 ## Маппинг имён анимаций в файлах Kenney -> внутренние имена состояний.
 const ANIM_NAMES := {
@@ -27,6 +28,13 @@ const WALK_SPEED := 4.5
 const RUN_SPEED := 8.25
 const HUNTER_RUN_SPEED := 10.5
 const MAX_HEALTH := 100
+const ATTACK_DAMAGE := 25
+const ATTACK_RANGE := 2.2
+const ATTACK_ARC := 115.0
+const ATTACK_HEIGHT := 0.85
+const ATTACK_WINDUP := 0.12
+const ATTACK_COOLDOWN := 0.65
+const ATTACK_RECOVERY := 0.15
 const GROUND_ACCEL := 115.0
 const AIR_ACCEL := 95.0
 const SPEED_BRAKE := 150.0
@@ -60,6 +68,8 @@ enum Role { VICTIM, HUNTER }
 @onready var visual: Node3D = $VisualPivot
 
 var _anim_player: AnimationPlayer
+var _model: Node3D
+var _skeleton: Skeleton3D
 var _anim_names: Dictionary = {}
 var _current_state: StringName = &""
 var _step_hit := KinematicCollision3D.new()
@@ -86,14 +96,27 @@ var _dash_recovery_left := 0.0
 var _dash_buffer_left := 0.0
 var _dash_used_in_air := false
 var _dash_trail: DashTrail
+var _attack_slash: Node3D
+var _attack_queued := false
+var _attack_yaw := 0.0
+var _attack_cooldown := 0.0
+var _attack_windup := 0.0
 
 var net_position := Vector3.ZERO
 var net_yaw := 0.0
 var net_head_yaw := 0.0
 var net_animation: StringName = &"idle"
 var net_dashing := false
-var role := Role.VICTIM
+var role := Role.VICTIM:
+	set(value):
+		if role == value:
+			return
+		role = value
+		if is_node_ready():
+			_reset_dash()
+			_apply_role_visuals()
 var health := MAX_HEALTH
+var round_active := false
 
 
 func configure_network(peer_id: int, assigned_role: Role = Role.VICTIM) -> void:
@@ -106,24 +129,162 @@ func configure_network(peer_id: int, assigned_role: Role = Role.VICTIM) -> void:
 func _ready() -> void:
 	_spawn_position = position
 	_setup_model()
+	_apply_role_visuals()
+
+
+func _apply_role_visuals() -> void:
+	_apply_skin(_model)
+	if role == Role.VICTIM and _dash_trail == null and _skeleton != null:
+		_dash_trail = DashTrail.new()
+		_dash_trail.name = "DashTrail"
+		add_child(_dash_trail)
+		_dash_trail.setup(MODEL_SCENE, _model, _skeleton)
+	elif role == Role.HUNTER and _attack_slash == null:
+		_attack_slash = ATTACK_SLASH.instantiate() as Node3D
+		_attack_slash.top_level = true
+		_attack_slash.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_attack_slash.autoplay = false
+		_attack_slash.radius = ATTACK_RANGE
+		_attack_slash.arc_degrees = ATTACK_ARC
+		_attack_slash.band = 0.65
+		_attack_slash.light_enabled = false
+		add_child(_attack_slash)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("attack"):
+		request_attack(true)
 
 
 func _physics_process(delta: float) -> void:
 	if _peer_id != 0 and not multiplayer.is_server():
+		_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
 		_apply_network_state(delta)
 		return
 
-	if _peer_id > 1:
+	if health <= 0:
+		_update_defeat(delta)
+	elif _peer_id > 1:
 		_simulate_remote_input(delta)
 	else:
 		_simulate_movement(delta, read_move_input(), read_run_input(), read_jump_input(), read_jump_held(), read_dash_input())
-	_update_respawn(delta)
+	if health > 0:
+		_update_respawn(delta)
+		_update_attack(delta)
 	if _peer_id != 0:
 		net_position = position
 		net_yaw = visual.rotation.y
 		net_head_yaw = get_head_yaw()
 		net_animation = _current_state
 		net_dashing = _dash_left > 0.0
+
+
+func can_attack() -> bool:
+	return _peer_id == multiplayer.get_unique_id() and _attack_available()
+
+
+func _attack_available() -> bool:
+	return round_active and role == Role.HUNTER and _attack_cooldown <= 0.0 and _respawn_time_left <= 0.0
+
+
+func request_attack(aim_at_cursor := false) -> void:
+	if not can_attack():
+		return
+	var yaw := _cursor_attack_yaw() if aim_at_cursor else visual.rotation.y
+	if multiplayer.is_server():
+		_queue_attack(yaw)
+	else:
+		_attack_cooldown = ATTACK_COOLDOWN
+		_submit_attack.rpc_id(1, yaw)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _submit_attack(yaw: float) -> void:
+	if multiplayer.is_server() and multiplayer.get_remote_sender_id() == _peer_id and is_finite(yaw):
+		_queue_attack(yaw)
+
+
+func _queue_attack(yaw: float) -> void:
+	if _attack_available():
+		_attack_queued = true
+		_attack_yaw = wrapf(yaw, -PI, PI)
+
+
+func _update_attack(delta: float) -> void:
+	_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
+	if not round_active or _respawn_time_left > 0.0:
+		_attack_queued = false
+		_attack_windup = 0.0
+		return
+	if _attack_queued:
+		_attack_queued = false
+		_attack_cooldown = ATTACK_COOLDOWN
+		_attack_windup = ATTACK_WINDUP
+		visual.rotation.y = _attack_yaw
+		_play_animation(&"attack")
+	if _attack_windup > 0.0:
+		_attack_windup = maxf(0.0, _attack_windup - delta)
+		if _attack_windup == 0.0:
+			_strike()
+
+
+func _cursor_attack_yaw() -> float:
+	var viewport := get_viewport()
+	var camera := viewport.get_camera_3d()
+	var cursor := viewport.get_mouse_position()
+	if camera == null or not viewport.get_visible_rect().has_point(cursor):
+		return visual.rotation.y
+	var origin := global_position + Vector3.UP * ATTACK_HEIGHT
+	var hit: Variant = Plane(Vector3.UP, origin.y).intersects_ray(
+		camera.project_ray_origin(cursor), camera.project_ray_normal(cursor))
+	if hit != null:
+		var direction: Vector3 = hit - origin
+		if direction.length_squared() > 0.04:
+			return atan2(direction.x, direction.z)
+	return visual.rotation.y
+
+
+func _strike() -> void:
+	var origin := global_position + Vector3.UP * ATTACK_HEIGHT
+	var yaw := visual.rotation.y
+	var forward := Vector3(sin(yaw), 0.0, cos(yaw))
+	_play_attack_slash.rpc(origin, yaw)
+	for body in get_parent().get_children():
+		if body == self or not body.is_in_group("player") or body.role != Role.VICTIM or body.health <= 0:
+			continue
+		var target: Vector3 = body.global_position + Vector3.UP * ATTACK_HEIGHT
+		var offset := target - origin
+		var planar := Vector3(offset.x, 0.0, offset.z)
+		if absf(offset.y) > 1.0 or planar.length_squared() > ATTACK_RANGE * ATTACK_RANGE:
+			continue
+		if planar.normalized().dot(forward) < cos(deg_to_rad(ATTACK_ARC * 0.5)):
+			continue
+		var query := PhysicsRayQueryParameters3D.create(origin, target, collision_mask, [get_rid(), body.get_rid()])
+		if get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+			body.take_damage(ATTACK_DAMAGE)
+
+
+@rpc("authority", "call_local", "reliable")
+func _play_attack_slash(origin: Vector3, yaw: float) -> void:
+	if _attack_slash != null:
+		# EDGEFLUX traces the arc along local -Z; the character faces +Z.
+		_attack_slash.global_transform = Transform3D(Basis(Vector3.UP, yaw + PI), origin)
+		_attack_slash.slash()
+
+
+func take_damage(amount: int) -> void:
+	if multiplayer.is_server() and round_active and role == Role.VICTIM and amount > 0:
+		health = maxi(0, health - amount)
+
+
+func _update_defeat(delta: float) -> void:
+	_dash_left = 0.0
+	_update_dash_trail(false, delta)
+	velocity.x = 0.0
+	velocity.z = 0.0
+	velocity.y = -0.1 if is_on_floor() else maxf(velocity.y - FALL_GRAVITY * delta, -MAX_FALL_SPEED)
+	move_and_slide()
+	_play_animation(&"death")
 
 
 func _simulate_remote_input(delta: float) -> void:
@@ -226,20 +387,40 @@ func _update_respawn(delta: float) -> void:
 	_respawn_time_left -= delta
 	if _respawn_time_left > 0.0 and not is_zero_approx(_respawn_time_left):
 		return
+	_reset_at_spawn()
+
+
+func reset_round(active: bool) -> void:
+	round_active = active
+	health = MAX_HEALTH
+	visual.rotation.y = 0.0
+	_input_time_left = 0.0
+	_reset_at_spawn()
+
+
+func _reset_at_spawn() -> void:
 	_respawn_time_left = 0.0
 	position = _spawn_position
+	net_position = position
 	velocity = Vector3.ZERO
 	_coyote_left = 0.0
 	_jump_buffer_left = 0.0
 	_remote_jump = false
+	_attack_queued = false
+	_attack_windup = 0.0
+	_attack_cooldown = 0.0
+	_reset_dash()
+	_play_animation(&"idle")
+	reset_physics_interpolation()
+
+
+func _reset_dash() -> void:
 	_remote_dash = false
 	_dash_left = 0.0
 	_dash_recovery_left = 0.0
 	_dash_buffer_left = 0.0
 	_dash_used_in_air = false
 	_update_dash_trail(false, 0.0)
-	_play_animation(&"idle")
-	reset_physics_interpolation()
 
 
 func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bool:
@@ -320,7 +501,7 @@ func _apply_network_state(delta: float) -> void:
 
 func _update_dash_trail(active: bool, delta: float) -> void:
 	if _dash_trail != null:
-		_dash_trail.sample(active, delta)
+		_dash_trail.sample(active and role == Role.VICTIM, delta)
 
 
 ## Порог требует свободного пути вверх и вперёд и опоры в точке приземления.
@@ -358,14 +539,14 @@ func simulate_input(dir: Vector2, run := false) -> void:
 
 
 func _update_visual(input: Vector2, delta: float) -> void:
-	if input.is_zero_approx():
+	if input.is_zero_approx() or _attack_cooldown > ATTACK_RECOVERY:
 		return
 	var target_yaw := atan2(input.x, input.y)
 	visual.rotation.y = rotate_toward(visual.rotation.y, target_yaw, TURN_RATE * delta)
 
 
 func _update_animation(planar_speed: float) -> void:
-	if _anim_player == null:
+	if _anim_player == null or _attack_cooldown > ATTACK_RECOVERY:
 		return
 	var state: StringName = &"idle"
 	if not is_on_floor():
@@ -387,35 +568,29 @@ func _play_animation(state: StringName) -> void:
 ## --- Setup ---------------------------------------------------------------
 
 func _setup_model() -> void:
-	var model := MODEL_SCENE.instantiate()
+	_model = MODEL_SCENE.instantiate() as Node3D
 	# Модель Kenney выше игрового ростового тела — подгоняем масштаб.
-	model.scale = Vector3.ONE * MODEL_SCALE
-	_apply_skin(model)
-	visual.add_child(model)
+	_model.scale = Vector3.ONE * MODEL_SCALE
+	visual.add_child(_model)
 
-	var skeleton := _find_typed(model, Skeleton3D) as Skeleton3D
-	if skeleton != null:
-		if role == Role.VICTIM:
-			_dash_trail = DashTrail.new()
-			_dash_trail.name = "DashTrail"
-			add_child(_dash_trail)
-			_dash_trail.setup(MODEL_SCENE, model, skeleton)
-		var head_bone := skeleton.find_bone("Head")
+	_skeleton = _find_typed(_model, Skeleton3D) as Skeleton3D
+	if _skeleton != null:
+		var head_bone := _skeleton.find_bone("Head")
 		if head_bone >= 0:
 			_head_look = MouseHeadLook.new()
 			_head_look.facing_pivot = visual
 			_head_look.head_bone = head_bone
 			_head_look.use_mouse = _peer_id == 0 or _peer_id == multiplayer.get_unique_id()
-			skeleton.add_child(_head_look)
+			_skeleton.add_child(_head_look)
 
 	_anim_player = AnimationPlayer.new()
 	_anim_player.name = "AnimPlayer"
-	model.add_child(_anim_player)
+	_model.add_child(_anim_player)
 	var lib := AnimationLibrary.new()
 	_anim_player.add_animation_library("", lib)
 
 	for path in _anim_files():
-		_merge_animations(load(path), lib, skeleton, model)
+		_merge_animations(load(path), lib, _skeleton, _model)
 
 	if _anim_names.has(&"idle"):
 		_anim_player.play(&"idle")
@@ -466,9 +641,8 @@ func _merge_animations(scene_res: Resource, lib: AnimationLibrary, skeleton: Ske
 		if mapped == &"" or lib.has_animation(mapped):
 			continue
 		var anim: Animation = src_player.get_animation(src_name).duplicate(true)
-		# GLB-анимации Kenney не помечены как циклические — иначе замирают
-		# на последнем кадре (~1 с). Зацикливаем все, кроме death.
-		if mapped != &"death":
+		# Анимации передвижения должны повторяться, а удар и смерть — проигрываться один раз.
+		if mapped not in [&"attack", &"death"]:
 			anim.loop_mode = Animation.LOOP_LINEAR
 		_retarget_tracks(anim, skeleton, model_root, src_player)
 		lib.add_animation(mapped, anim)

@@ -25,7 +25,9 @@ const SPAWN_OFFSETS := [
 @onready var _status: Label = $Interface/Panel/Bar/Status
 @onready var _role_panel: PanelContainer = $Interface/RolePanel
 @onready var _role_label: Label = $Interface/RolePanel/Info/Role
+@onready var _role_picker: OptionButton = $Interface/RolePanel/Info/ClassPicker
 @onready var _health_bar: ProgressBar = $Interface/RolePanel/Info/Health
+@onready var _attack_button: Button = $Interface/RolePanel/Info/Attack
 
 var local_player: CharacterBody3D
 var _slots := {}
@@ -46,6 +48,10 @@ func _ready() -> void:
 	_address.text_submitted.connect(join)
 	_leave_button.pressed.connect(leave)
 	_start_button.pressed.connect(start_match)
+	_attack_button.pressed.connect(_request_local_attack)
+	_role_picker.add_item("Жертва", Player.Role.VICTIM)
+	_role_picker.add_item("Охотник", Player.Role.HUNTER)
+	_role_picker.item_selected.connect(_choose_role)
 	_health_bar.max_value = Player.MAX_HEALTH
 	multiplayer.peer_connected.connect(_register_peer)
 	multiplayer.peer_disconnected.connect(_remove_peer)
@@ -155,6 +161,10 @@ func _register_peer(peer_id: int) -> void:
 	for slot in MAX_PLAYERS:
 		if slot not in _slots.values():
 			_slots[peer_id] = slot
+			var role := Player.Role.HUNTER if peer_id == 1 else Player.Role.VICTIM
+			var player := _spawner.spawn([peer_id, slot, role]) as CharacterBody3D
+			if peer_id == 1:
+				_set_local_player(player)
 			_broadcast_lobby()
 			return
 
@@ -162,59 +172,97 @@ func _register_peer(peer_id: int) -> void:
 func start_match() -> void:
 	if _network_peer == null or not multiplayer.is_server() or _match_running or _slots.size() < MIN_PLAYERS:
 		return
+	if _count_hunters() != 1:
+		return
 	_match_running = true
 	_network_peer.refuse_new_connections = true
-	for peer_id in _slots:
-		var role := Player.Role.HUNTER if peer_id == 1 else Player.Role.VICTIM
-		var player := _spawner.spawn([peer_id, _slots[peer_id], role]) as CharacterBody3D
-		if peer_id == 1:
-			_set_local_player(player)
+	for player in _players.get_children():
+		player.reset_round(true)
 	_broadcast_lobby()
 
 
 func _remove_peer(peer_id: int) -> void:
 	if not _slots.erase(peer_id):
 		return
-	if _match_running and _slots.size() < MIN_PLAYERS:
+	var player := _players.get_node_or_null(str(peer_id))
+	if player != null:
+		_players.remove_child(player)
+		player.queue_free()
+	if _match_running and (_slots.size() < MIN_PLAYERS or _count_hunters() != 1):
 		_match_running = false
 		_network_peer.refuse_new_connections = false
-		_clear_players()
-	else:
-		var player := _players.get_node_or_null(str(peer_id))
-		if player != null:
-			player.queue_free()
+		for remaining in _players.get_children():
+			remaining.reset_round(false)
 	_broadcast_lobby()
 
 
+func _choose_role(index: int) -> void:
+	if _match_running or _network_peer == null or not is_instance_valid(local_player):
+		return
+	var selected := _role_picker.get_item_id(index)
+	if multiplayer.is_server():
+		_set_peer_role(multiplayer.get_unique_id(), selected)
+	else:
+		_submit_role.rpc_id(1, selected)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _submit_role(selected: int) -> void:
+	if multiplayer.is_server():
+		_set_peer_role(multiplayer.get_remote_sender_id(), selected)
+
+
+func _set_peer_role(peer_id: int, selected: int) -> void:
+	if _match_running or not _slots.has(peer_id) or selected not in [Player.Role.VICTIM, Player.Role.HUNTER]:
+		return
+	var player := _players.get_node_or_null(str(peer_id))
+	if player == null or player.role == selected:
+		return
+	player.role = selected
+	_broadcast_lobby()
+
+
+func _count_hunters() -> int:
+	var hunters := 0
+	for player in _players.get_children():
+		if player.role == Player.Role.HUNTER:
+			hunters += 1
+	return hunters
+
+
 func _broadcast_lobby() -> void:
-	_update_lobby(_slots.size(), _match_running)
-	if _slots.size() > 1:
-		_receive_lobby.rpc(_lobby_count, _match_running)
+	var player_count := _slots.size()
+	var hunters := _count_hunters()
+	_update_lobby(player_count, hunters, _match_running)
+	if player_count > 1:
+		_receive_lobby.rpc(player_count, hunters, _match_running)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _receive_lobby(player_count: int, started: bool) -> void:
-	_update_lobby(player_count, started)
+func _receive_lobby(player_count: int, hunters: int, started: bool) -> void:
+	_update_lobby(player_count, hunters, started)
 
 
-func _update_lobby(player_count: int, started: bool) -> void:
+func _update_lobby(player_count: int, hunters: int, started: bool) -> void:
 	_lobby_count = player_count
 	_match_running = started
 	var hosting := multiplayer.is_server()
 	_start_button.visible = hosting and not started and player_count >= MIN_PLAYERS
+	_start_button.disabled = hunters != 1
 	var state := "Игра началась"
 	if not started:
 		if player_count < MIN_PLAYERS:
 			state = "Ожидание игроков (%d/%d)" % [player_count, MIN_PLAYERS]
+		elif hunters != 1:
+			state = "Выберите одного охотника • сейчас: %d" % hunters
 		else:
 			state = "Игроков: %d • %s" % [player_count, "можно начать" if hosting else "ждём старта от хоста"]
 	_status.text = "%s • %s" % [state, _host_endpoint] if hosting else state
 
 
 func _on_connected() -> void:
-	_connection_time = 0.0
 	if _lobby_count == 0:
-		_status.text = "Подключено • ждём старта от хоста"
+		_status.text = "Подключено • загружаем игрока"
 
 
 func _on_player_spawned(player: Node) -> void:
@@ -226,17 +274,36 @@ func _on_player_spawned(player: Node) -> void:
 func _set_local_player(player: CharacterBody3D) -> void:
 	local_player = player
 	_role_panel.visible = player != null and _network_peer != null
-	if _role_panel.visible:
-		var victim: bool = player.role == Player.Role.VICTIM
-		_role_label.text = "Жертва" if victim else "Охотник"
-		_health_bar.visible = victim
-		_health_bar.value = player.health
+	_update_role_hud()
 	local_player_changed.emit(player)
 
 
+func _request_local_attack() -> void:
+	if is_instance_valid(local_player):
+		local_player.request_attack()
+
+
+func _update_role_hud() -> void:
+	if not _role_panel.visible or not is_instance_valid(local_player):
+		return
+	var victim: bool = local_player.role == Player.Role.VICTIM
+	_role_picker.visible = not _match_running
+	var role_index := _role_picker.get_item_index(local_player.role)
+	if _role_picker.selected != role_index:
+		_role_picker.select(role_index)
+	_health_bar.visible = victim
+	_attack_button.visible = _match_running and not victim
+	if victim:
+		var health: int = local_player.health
+		_health_bar.value = health
+		_role_label.text = "Жертва • %d / %d HP" % [health, Player.MAX_HEALTH] if health > 0 else "Жертва • вы выбыли"
+	else:
+		_role_label.text = "Охотник"
+		_attack_button.disabled = not local_player.can_attack()
+
+
 func _process(delta: float) -> void:
-	if _role_panel.visible and _health_bar.visible and is_instance_valid(local_player):
-		_health_bar.value = local_player.health
+	_update_role_hud()
 	if _connection_time > 0.0:
 		_connection_time -= delta
 		if _connection_time <= 0.0:
