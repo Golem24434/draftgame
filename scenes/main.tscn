@@ -1,10 +1,9 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/level_builder.gd" id="2_level"]
 [ext_resource type="Script" path="res://scripts/game_session.gd" id="3_session"]
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="4_cam"]
-[ext_resource type="PackedScene" path="res://obj/source/bibi garbage 2_0.glb" id="5_garbage"]
 [ext_resource type="Script" path="res://scripts/ground_marker.gd" id="6_marker"]
 [ext_resource type="Shader" path="res://scripts/ground_marker.gdshader" id="7_marker_shader"]
 
@@ -24,10 +23,6 @@ ambient_light_source = 2
 ambient_light_color = Color(0.7, 0.75, 1, 1)
 ambient_light_energy = 0.07
 tonemap_mode = 0
-
-[sub_resource type="CylinderShape3D" id="CylinderShape3D_garbage"]
-height = 1.88
-radius = 0.78
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_ground_marker"]
 size = Vector2(1.35, 1.35)
@@ -54,21 +49,6 @@ light_energy = 0.45
 
 [node name="Level" type="Node3D" parent="."]
 script = ExtResource("2_level")
-
-[node name="Garbage" type="StaticBody3D" parent="Level"]
-position = Vector3(-2.4, 0, 8.4)
-
-[node name="Model" parent="Level/Garbage" instance=ExtResource("5_garbage")]
-position = Vector3(0, 0.082, 0)
-scale = Vector3(2, 2, 2)
-
-[node name="tripo_node_6354e84f-ae6d-4afe-8a6b-df395976591c" parent="Level/Garbage/Model" index="0"]
-cast_shadow = 0
-lod_bias = 0.05
-
-[node name="Collision" type="CollisionShape3D" parent="Level/Garbage"]
-position = Vector3(0, 0.94, 0)
-shape = SubResource("CylinderShape3D_garbage")
 
 [node name="Players" type="Node3D" parent="."]
 
@@ -165,5 +145,3 @@ visible = false
 layout_mode = 2
 focus_mode = 0
 text = "Атаковать (C)"
-
-[editable path="Level/Garbage/Model"]

@@ -5,9 +5,13 @@ extends Node3D
 const MODULE_DIR := "res://assets/environment/"
 const Door := preload("res://scripts/module_door.gd")
 const WallGeometry := preload("res://scripts/wall_geometry.gd")
+const Parkour := preload("res://scripts/parkour_layout.gd")
 ## Центры трёх отдельных квадратных платформ в координатах меша room-large (XZ).
 const SPAWN_PLATFORM_CENTERS := [Vector2(-4.4898, -0.2788), Vector2(-0.4898, -8.2788), Vector2(3.5102, 3.7212)]
 const SPAWN_PLATFORM_HEIGHT_SCALE := 3.0
+const SPAWN_HALF_SIZE := Vector2(15.0, 20.0)
+const ORIGINAL_HALF_SIZE := 10.0
+const DOOR_LANE_HALF_WIDTH := 2.6
 
 ## Цепочка модулей от входа к выходу. rot: поворот вокруг Y в четвертях (0..3).
 ## ВАЖНО: у модулей Kenney проёмы смотрят не на все 4 стороны одинаково.
@@ -43,9 +47,12 @@ func _spawn(entry: Dictionary, is_start: bool) -> Dictionary:
 	var is_spawn_room: bool = is_start and entry.module == "room-large"
 	if is_spawn_room:
 		_raise_spawn_platforms(module)
-	var g := _global_aabb(module)
 	for mesh in _find_mesh_instances(module):
 		WallGeometry.raise_and_split(mesh)
+	if is_spawn_room:
+		for mesh in _find_mesh_instances(module):
+			_expand_spawn_mesh(mesh)
+	var g := _global_aabb(module)
 	_add_collision(module)
 	_tune_materials(module)
 	if is_spawn_room:
@@ -59,7 +66,40 @@ func _spawn(entry: Dictionary, is_start: bool) -> Dictionary:
 		half = Vector3(s.z, s.y, s.x) * 0.5
 	else:
 		half = s * 0.5
-	return {"node": module, "half": half}
+	return {"node": module, "half": half, "is_spawn_room": is_spawn_room}
+
+
+func _expand_spawn_mesh(instance: MeshInstance3D) -> void:
+	var source := instance.mesh as ArrayMesh
+	var expanded := ArrayMesh.new()
+	var scale := (SPAWN_HALF_SIZE - Vector2.ONE * DOOR_LANE_HALF_WIDTH) / (ORIGINAL_HALF_SIZE - DOOR_LANE_HALF_WIDTH)
+	for surface in source.get_surface_count():
+		var arrays := source.surface_get_arrays(surface)
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		for i in vertices.size():
+			var v := vertices[i]
+			var sx := scale.x if absf(v.x) > DOOR_LANE_HALF_WIDTH else 1.0
+			var sz := scale.y if absf(v.z) > DOOR_LANE_HALF_WIDTH else 1.0
+			vertices[i] = _expand_spawn_point(v)
+			normals[i] = (normals[i] / Vector3(sx, 1.0, sz)).normalized()
+		arrays[Mesh.ARRAY_VERTEX] = vertices
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		expanded.add_surface_from_arrays(source.surface_get_primitive_type(surface), arrays)
+		expanded.surface_set_material(surface, source.surface_get_material(surface))
+	instance.mesh = expanded
+
+
+func _expand_spawn_point(point: Vector3) -> Vector3:
+	# Растягиваем боковые зоны; ширина стыков и боковых проёмов остаётся прежней.
+	point.x = _expand_spawn_axis(point.x, SPAWN_HALF_SIZE.x)
+	point.z = _expand_spawn_axis(point.z, SPAWN_HALF_SIZE.y)
+	return point
+
+
+func _expand_spawn_axis(value: float, new_half: float) -> float:
+	var stretch := (new_half - ORIGINAL_HALF_SIZE) / (ORIGINAL_HALF_SIZE - DOOR_LANE_HALF_WIDTH)
+	return value + signf(value) * maxf(0.0, absf(value) - DOOR_LANE_HALF_WIDTH) * stretch
 
 
 func _add_spawn_side_opening_trim(room: Node3D) -> void:
@@ -86,11 +126,11 @@ func _add_spawn_side_opening_trim(room: Node3D) -> void:
 
 func _add_opening_trim_piece(parent: Node3D, center: Vector3, size: Vector3, material: Material) -> void:
 	var mesh := BoxMesh.new()
-	mesh.size = size
+	mesh.size = _expand_spawn_point(center + size * 0.5) - _expand_spawn_point(center - size * 0.5)
 	mesh.material = material
 	var piece := MeshInstance3D.new()
 	piece.mesh = mesh
-	piece.position = center
+	piece.position = _expand_spawn_point(center)
 	piece.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(piece)
 
@@ -142,6 +182,8 @@ func _arrange_chain() -> void:
 		var half: Vector3 = md.half
 		var node: Node3D = md.node
 		node.position = Vector3(0.0, 0.0, cursor + half.z)
+		if md.is_spawn_room:
+			Parkour.build(node)
 		cursor += half.z * 2.0
 		if index < _placed.size() - 1:
 			_add_door(cursor, index)
