@@ -41,17 +41,26 @@ func _take_screenshots() -> void:
 	Engine.time_scale = 4.0
 	for i in 100:
 		await get_tree().physics_frame
-		_player.simulate_input(Vector2(0.0, -1.0), true)
+		_player.simulate_input(Vector2(0.0, 1.0), true)
 	for i in 4:
 		await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png("user://shot_walk.png")
 	# Ещё кадр в середине цикла бега: позы должны различаться (loop-тест)
 	for i in 55:
 		await get_tree().physics_frame
-		_player.simulate_input(Vector2(0.0, -1.0), true)
+		_player.simulate_input(Vector2(0.0, 1.0), true)
 	for i in 2:
 		await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png("user://shot_walk2.png")
+	# Сквозной тест: из 1-й комнаты через коридоры во вторую и дальше.
+	_player.global_position = Vector3(0.0, 0.3, 13.0)
+	_player.velocity = Vector3.ZERO
+	for i in 900:
+		await get_tree().physics_frame
+		_player.simulate_input(Vector2(0.0, 1.0), true)
+		if _player.global_position.y < -2.0:
+			break  # выпал в открытую дверь на выходе — тест пройден
+	print("[traverse] итоговая позиция: %s" % str(_player.global_position))
 	# Обзорный кадр всей цепочки комнат
 	($CameraRig/Camera as Camera3D).size = 42.0
 	await RenderingServer.frame_post_draw

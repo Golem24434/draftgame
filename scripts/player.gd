@@ -26,11 +26,14 @@ const DECEL := 16.0
 const JUMP_VELOCITY := 4.6
 const GRAVITY := 18.0
 const MODEL_SCALE := 0.47
+## Kenney-модули ставят на порогах дверей планки ~0.2 м — move_and_slide()
+## их не берёт, поэтому поднимаем тело на эту высоту и пробуем шаг снова.
+const STEP_HEIGHT := 0.26
 
-## Оси экрана в мировых координатах для изометрической камеры
-## (камера смотрит из угла (+X, +Y, +Z) на игрока).
-static var ISO_RIGHT := Vector3(1.0, 0.0, -1.0).normalized()
-static var ISO_FORWARD := Vector3(-1.0, 0.0, -1.0).normalized()
+## Оси экрана в мировых координатах: камера смотрит «с юга сверху»,
+## поэтому мировые оси совпадают с экраном (стиль Diablo).
+static var ISO_RIGHT := Vector3(1.0, 0.0, 0.0)
+static var ISO_FORWARD := Vector3(0.0, 0.0, -1.0)
 
 @onready var visual: Node3D = $VisualPivot
 
@@ -73,9 +76,34 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed("jump") and is_on_floor():
 		velocity.y = JUMP_VELOCITY
 
+	var prev := global_position
+	# Намерение фиксируем ДО move_and_slide(): при блокировке он обнуляет
+	# velocity, и после вызова «что хотели» уже не восстановить.
+	var intended := Vector3(velocity.x, 0.0, velocity.z) * delta
 	move_and_slide()
+	_try_step_up(prev, intended)
 	_update_visual(delta)
 	_update_animation()
+
+
+## Перешагивание невысоких препятствий (пороги в дверях Kenney-модулей):
+## если горизонтальное движение заблокировано, пробуем тот же сдвиг с высоты
+## шага. Если и там стена (test_move блокирует) — отступаем, не «вжимаясь» в неё.
+func _try_step_up(prev: Vector3, intended: Vector3) -> void:
+	var moved := global_position - prev
+	moved.y = 0.0
+	var lost := (intended - moved).length()
+	if intended.length() < 0.001:
+		return
+	if lost < minf(0.03, intended.length() * 0.5):
+		return  # движение не блокировалось
+	var lifted := global_transform
+	lifted.origin.y += STEP_HEIGHT
+	if test_move(lifted, intended):
+		return  # над порогом тоже блокируется — это стена, не ступенька
+	global_position.y += STEP_HEIGHT
+	velocity.y = maxf(velocity.y, 0.0)
+	move_and_slide()
 
 
 ## Программное управление вводом (для автотестов/скриншотов).
