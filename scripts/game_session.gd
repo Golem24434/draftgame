@@ -18,6 +18,7 @@ const UPGRADE_RANGE := 3.0
 @onready var _props := $"../Props"
 @onready var _level := $"../Level"
 @onready var _spawner: MultiplayerSpawner = $PlayerSpawner
+@onready var _armory := $Armory
 @onready var _address: LineEdit = $Interface/Panel/Bar/Address
 @onready var _host_button: Button = $Interface/Panel/Bar/Host
 @onready var _join_button: Button = $Interface/Panel/Bar/Join
@@ -87,6 +88,8 @@ func _input(event: InputEvent) -> void:
 	if _joining:
 		if event.is_action_pressed("ui_cancel"):
 			leave()
+		get_viewport().set_input_as_handled()
+	elif _armory.handle_input(event):
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
 		var focused := get_viewport().gui_get_focus_owner()
@@ -284,6 +287,7 @@ func _available_house_upgrade(house: House, player: Node) -> int:
 
 ## Сбрасывает постройки: хост рассылает удаление, остальные чистят локально.
 func _reset_props() -> void:
+	_armory.reset()
 	_cancel_build_preview()
 	for prop in _props.get_children():
 		if _network_peer != null and multiplayer.is_server():
@@ -467,6 +471,7 @@ func start_match() -> void:
 func _remove_peer(peer_id: int) -> void:
 	if not _slots.erase(peer_id):
 		return
+	_armory.forget_peer(peer_id)
 	var player := _players.get_node_or_null(str(peer_id))
 	if player != null:
 		_players.remove_child(player)
@@ -529,6 +534,7 @@ func _broadcast_lobby() -> void:
 func _receive_lobby(player_count: int, hunters: int, started: bool) -> void:
 	if started != _match_running:
 		_cancel_build_preview()
+		_armory.reset()
 	_update_lobby(player_count, hunters, started)
 
 
@@ -577,8 +583,10 @@ func _update_role_hud() -> void:
 	var role_index := _role_picker.get_item_index(local_player.role)
 	if _role_picker.selected != role_index:
 		_role_picker.select(role_index)
-	_health_bar.visible = victim
-	_dollars_label.visible = victim
+	_health_bar.visible = true
+	_dollars_label.visible = true
+	_dollars_label.text = "Баланс: $%d" % local_player.dollars
+	_health_bar.value = local_player.health
 	_attack_hint.visible = true
 	if victim:
 		if _build_preview != null:
@@ -589,11 +597,9 @@ func _update_role_hud() -> void:
 		_attack_hint.text = "C — удар, ломайте домики" if _match_running or _network_peer == null else "C — тренировочный удар"
 	if victim:
 		var health: int = local_player.health
-		_dollars_label.text = "Баланс: $%d" % local_player.dollars
-		_health_bar.value = health
 		_role_label.text = "Жертва • %d / %d HP" % [health, Player.MAX_HEALTH] if health > 0 else "Жертва • вы выбыли"
 	else:
-		_role_label.text = "Охотник"
+		_role_label.text = "Охотник • %d / %d HP" % [local_player.health, Player.MAX_HEALTH] if local_player.health > 0 else "Охотник • вы выбыли"
 
 
 func _process(delta: float) -> void:

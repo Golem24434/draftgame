@@ -1,9 +1,10 @@
-[gd_scene load_steps=18 format=3]
+[gd_scene load_steps=19 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/tdm_arena.gd" id="2_level"]
 [ext_resource type="PackedScene" path="res://assets/maps/fps_tdm_map.gltf" id="8_arena"]
 [ext_resource type="Script" path="res://scripts/game_session.gd" id="3_session"]
+[ext_resource type="Script" path="res://scripts/armory.gd" id="9_armory"]
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="4_cam"]
 [ext_resource type="Script" path="res://scripts/ground_marker.gd" id="6_marker"]
 [ext_resource type="Shader" path="res://scripts/ground_marker.gdshader" id="7_marker_shader"]
@@ -95,6 +96,9 @@ size = 15.0
 
 [node name="Session" type="Node" parent="."]
 script = ExtResource("3_session")
+
+[node name="Armory" type="Node" parent="Session"]
+script = ExtResource("9_armory")
 
 [node name="PlayerSpawner" type="MultiplayerSpawner" parent="Session"]
 spawn_path = NodePath("../../Players")

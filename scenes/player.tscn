@@ -45,6 +45,9 @@ properties/6/replication_mode = 2
 properties/7/path = NodePath(".:dollars")
 properties/7/spawn = true
 properties/7/replication_mode = 2
+properties/8/path = NodePath(".:trap_presses_left")
+properties/8/spawn = true
+properties/8/replication_mode = 2
 
 [node name="Player" type="CharacterBody3D" groups=["player"]]
 floor_snap_length = 0.16
@@ -79,3 +82,13 @@ color_ramp = SubResource("Gradient_air_jump")
 [node name="StateSync" type="MultiplayerSynchronizer" parent="."]
 replication_interval = 0.0333333
 replication_config = SubResource("SceneReplicationConfig_player")
+
+[node name="TrapHint" type="Label3D" parent="."]
+position = Vector3(0, 1.94, 0)
+visible = false
+billboard = 1
+no_depth_test = true
+font_size = 34
+outline_size = 14
+pixel_size = 0.009
+modulate = Color(0.51, 0.88, 1, 1)

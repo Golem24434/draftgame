@@ -130,6 +130,12 @@ var health := MAX_HEALTH:
 			_hit_flash_left = HIT_FLASH_DURATION
 		health = value
 var dollars := 0
+var trap_presses_left := 0:
+	set(value):
+		trap_presses_left = value
+		if is_node_ready():
+			$TrapHint.visible = value > 0
+			$TrapHint.text = "КАПКАН · НАЖИМАЙ L  ×%d" % value if value > 0 else ""
 var round_active := false
 
 
@@ -282,6 +288,11 @@ func take_damage(amount: int) -> void:
 		health = maxi(0, health - amount)
 
 
+func take_item_damage(amount: int) -> void:
+	if multiplayer.is_server() and (round_active or _peer_id == 0) and amount > 0:
+		health = maxi(0, health - amount)
+
+
 func _update_defeat(delta: float) -> void:
 	_dash_left = 0.0
 	_update_dash_trail(false, delta)
@@ -308,6 +319,13 @@ func _simulate_remote_input(delta: float) -> void:
 
 func _simulate_movement(delta: float, input: Vector2, running: bool, jump_pressed: bool, jump_held: bool, dash_pressed: bool) -> void:
 	var grounded := is_on_floor()
+	if trap_presses_left > 0:
+		_reset_dash()
+		_jump_buffer_left = 0.0
+		velocity = Vector3.DOWN * (0.1 if grounded else minf(MAX_FALL_SPEED, maxf(0.0, -velocity.y) + FALL_GRAVITY * delta))
+		move_and_slide()
+		_update_animation(0.0)
+		return
 	var direction := input.limit_length()
 	if grounded:
 		_air_jump_available = true
@@ -410,6 +428,7 @@ func reset_round(active: bool) -> void:
 
 
 func _reset_at_spawn() -> void:
+	trap_presses_left = 0
 	_respawn_time_left = 0.0
 	position = _spawn_position
 	net_position = position
