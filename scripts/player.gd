@@ -41,6 +41,7 @@ const AIR_ACCEL := 95.0
 const SPEED_BRAKE := 150.0
 ## При удержании подъём примерно на 2.5 м; отпускание резко обрезает подъём.
 const JUMP_VELOCITY := 12.01
+const AIR_JUMP_VELOCITY := 9.1
 const RISE_GRAVITY := 30.0
 const FALL_GRAVITY := 42.0
 const JUMP_RELEASE_SPEED := 1.55
@@ -67,6 +68,7 @@ const REMOTE_REPLICA_RATE := 22.0
 enum Role { VICTIM, HUNTER }
 
 @onready var visual: Node3D = $VisualPivot
+@onready var _air_jump_fx: CPUParticles3D = $AirJumpFX
 
 static var _shared_animations: AnimationLibrary
 var _anim_player: AnimationPlayer
@@ -95,6 +97,7 @@ var _facing_yaw := 0.0
 var _input_time_left := 0.0
 var _coyote_left := 0.0
 var _jump_buffer_left := 0.0
+var _air_jump_available := false
 var _respawn_time_left := 0.0
 var _dash_direction := Vector3.ZERO
 var _dash_left := 0.0
@@ -306,9 +309,12 @@ func _simulate_remote_input(delta: float) -> void:
 func _simulate_movement(delta: float, input: Vector2, running: bool, jump_pressed: bool, jump_held: bool, dash_pressed: bool) -> void:
 	var grounded := is_on_floor()
 	var direction := input.limit_length()
+	if grounded:
+		_air_jump_available = true
+	_jump_buffer_left = JUMP_BUFFER_TIME if jump_pressed else maxf(0.0, _jump_buffer_left - delta)
 	if _update_dash(delta, direction, grounded, dash_pressed):
 		return
-	if _update_jump(delta, grounded, jump_pressed, jump_held):
+	if _update_jump(delta, grounded, jump_held):
 		grounded = false
 	_update_planar_velocity(direction, running, grounded, delta)
 	var start := global_position
@@ -339,7 +345,6 @@ func _update_dash(delta: float, input: Vector2, grounded: bool, pressed: bool) -
 		_dash_left = DASH_DURATION
 		_dash_used_in_air = true
 		_dash_buffer_left = 0.0
-		_jump_buffer_left = 0.0
 		_coyote_left = 0.0
 		_play_animation(&"run")
 
@@ -411,6 +416,7 @@ func _reset_at_spawn() -> void:
 	velocity = Vector3.ZERO
 	_coyote_left = 0.0
 	_jump_buffer_left = 0.0
+	_air_jump_available = false
 	_remote_jump = false
 	_remote_attack = false
 	_attack_queued = false
@@ -429,13 +435,23 @@ func _reset_dash() -> void:
 	_update_dash_trail(false, 0.0)
 
 
-func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bool:
+func _update_jump(delta: float, grounded: bool, held: bool) -> bool:
 	_coyote_left = COYOTE_TIME if grounded else maxf(0.0, _coyote_left - delta)
-	_jump_buffer_left = JUMP_BUFFER_TIME if pressed else maxf(0.0, _jump_buffer_left - delta)
-	if _jump_buffer_left > 0.0 and _coyote_left > 0.0:
-		velocity.y = JUMP_VELOCITY if held else JUMP_RELEASE_SPEED
+	var ground_jump := _coyote_left > 0.0
+	if _jump_buffer_left > 0.0 and (ground_jump or _air_jump_available) and _respawn_time_left <= 0.0:
 		_coyote_left = 0.0
 		_jump_buffer_left = 0.0
+		if ground_jump:
+			velocity.y = JUMP_VELOCITY if held else JUMP_RELEASE_SPEED
+		else:
+			_air_jump_available = false
+			# Заменяем скорость падения новым импульсом; скорость первого прыжка не складывается с ним.
+			velocity.y = AIR_JUMP_VELOCITY
+			var origin := global_position + up_direction * 0.15
+			if _peer_id == 0:
+				_play_air_jump_fx(origin)
+			else:
+				_play_air_jump_fx.rpc(origin)
 		return true
 	if grounded:
 		velocity.y = -0.1  # прижать к полу перед move_and_slide
@@ -445,6 +461,13 @@ func _update_jump(delta: float, grounded: bool, pressed: bool, held: bool) -> bo
 		var gravity := RISE_GRAVITY if velocity.y > 0.0 else FALL_GRAVITY
 		velocity.y = maxf(velocity.y - gravity * delta, -MAX_FALL_SPEED)
 	return false
+
+
+@rpc("authority", "call_local", "unreliable")
+func _play_air_jump_fx(origin: Vector3) -> void:
+	_air_jump_fx.global_position = origin
+	_air_jump_fx.restart()
+	_air_jump_fx.emitting = true
 
 
 func read_move_input() -> Vector2:
