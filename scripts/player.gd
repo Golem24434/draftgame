@@ -68,6 +68,7 @@ const REMOTE_REPLICA_RATE := 22.0
 enum Role { VICTIM, HUNTER }
 
 @onready var visual: Node3D = $VisualPivot
+@onready var hunter_magic: HunterMagic = $HunterMagic
 @onready var _air_jump_fx: CPUParticles3D = $AirJumpFX
 
 static var _shared_animations: AnimationLibrary
@@ -123,6 +124,7 @@ var role := Role.VICTIM:
 			_reset_dash()
 			_attack_queued = false
 			_attack_cooldown = 0.0
+			hunter_magic.reset()
 			_apply_role_visuals()
 var health := MAX_HEALTH:
 	set(value):
@@ -136,7 +138,11 @@ var trap_presses_left := 0:
 		if is_node_ready():
 			$TrapHint.visible = value > 0
 			$TrapHint.text = "КАПКАН · НАЖИМАЙ L  ×%d" % value if value > 0 else ""
-var round_active := false
+var round_active := false:
+	set(value):
+		if round_active != value and is_node_ready():
+			hunter_magic.reset()
+		round_active = value
 
 
 func configure_network(peer_id: int, assigned_role: Role = Role.VICTIM) -> void:
@@ -205,6 +211,10 @@ func _physics_process(delta: float) -> void:
 
 func _attack_available() -> bool:
 	return role == Role.HUNTER and health > 0 and _attack_cooldown <= 0.0 and _respawn_time_left <= 0.0
+
+
+func can_cast_hunter_spell() -> bool:
+	return role == Role.HUNTER and health > 0 and _respawn_time_left <= 0.0
 
 
 func _update_facing_intent(input: Vector2, attack_pressed: bool) -> void:
@@ -526,7 +536,7 @@ func read_attack_input() -> bool:
 
 
 func read_build_input() -> bool:
-	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("build")
+	return get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("build")
 
 
 func read_upgrade_input() -> bool:

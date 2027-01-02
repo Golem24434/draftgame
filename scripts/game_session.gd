@@ -5,6 +5,7 @@ signal local_player_changed(player: CharacterBody3D)
 const PLAYER_SCENE := preload("res://scenes/player.tscn")
 const Player := preload("res://scripts/player.gd")
 const HOUSE_SCENE := preload("res://scenes/house.tscn")
+const TOWER_SCENE := preload("res://scenes/tower.tscn")
 const PORT := 7000
 const MAX_PLAYERS := 4
 const MIN_PLAYERS := 2
@@ -31,6 +32,7 @@ const UPGRADE_RANGE := 3.0
 @onready var _health_bar: ProgressBar = $Interface/RolePanel/Info/Health
 @onready var _dollars_label: Label = $Interface/RolePanel/Info/Dollars
 @onready var _attack_hint: Label = $Interface/RolePanel/Info/Attack
+@onready var _spells_hint: Label = $Interface/RolePanel/Info/Spells
 @onready var _join_overlay: Control = $Interface/JoinOverlay
 @onready var _join_title: Label = $Interface/JoinOverlay/Center/Card/Content/Title
 @onready var _join_progress: ProgressBar = $Interface/JoinOverlay/Center/Card/Content/Progress
@@ -44,8 +46,9 @@ var _dash_sequence := 0
 var _attack_sequence := 0
 var _upgrade_sequence := 0
 var _upgrade_sequences := {}
-var _house_counter := 0
+var _structure_counter := 0
 var _build_preview: Node3D
+var _build_preview_role := Player.Role.VICTIM
 var _build_rotation_steps := 0
 var _build_rng := RandomNumberGenerator.new()
 var _joining := false
@@ -291,15 +294,15 @@ func _reset_props() -> void:
 	_cancel_build_preview()
 	for prop in _props.get_children():
 		if _network_peer != null and multiplayer.is_server():
-			_remove_house_remote.rpc(prop.name)
+			_remove_structure_remote.rpc(prop.name)
 		_props.remove_child(prop)
 		prop.queue_free()
 	_upgrade_sequences.clear()
 
 
 func _spawn_house(data: Array) -> House:
-	_house_counter += 1
-	var house_name := "house_%d" % _house_counter
+	_structure_counter += 1
+	var house_name := "house_%d" % _structure_counter
 	if _network_peer != null:
 		_spawn_house_remote.rpc(house_name, data)
 	return _add_house_locally(house_name, data)
@@ -307,7 +310,7 @@ func _spawn_house(data: Array) -> House:
 
 func _remove_house(house: Node) -> void:
 	if _network_peer != null:
-		_remove_house_remote.rpc(house.name)
+		_remove_structure_remote.rpc(house.name)
 	_props.remove_child(house)
 	house.queue_free()
 
@@ -341,18 +344,19 @@ func _show_house_income(house_name: String, amount: int) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _remove_house_remote(house_name: String) -> void:
-	var node := _props.get_node_or_null(house_name)
+func _remove_structure_remote(structure_name: String) -> void:
+	var node := _props.get_node_or_null(structure_name)
 	if node != null:
 		node.queue_free()
 
 
-func _can_build_house(player: Node) -> bool:
-	if not is_instance_valid(player) or player.role != Player.Role.VICTIM or player.health <= 0:
+func _can_build_structure(player: Node) -> bool:
+	if not is_instance_valid(player) or player.health <= 0:
 		return false
 	var owner_id := int(player.name)
-	for house in _props.get_children():
-		if not house.is_queued_for_deletion() and int(house.get_meta("owner", -1)) == owner_id:
+	var builds_tower: bool = player.role == Player.Role.HUNTER
+	for prop in _props.get_children():
+		if (prop is Tower) == builds_tower and not prop.is_queued_for_deletion() and int(prop.get_meta("owner", -1)) == owner_id:
 			return false
 	return true
 
@@ -369,24 +373,34 @@ func _find_build_ground(player: Node3D, target: Vector3) -> Dictionary:
 
 func _update_build_preview() -> void:
 	var pressed: bool = local_player.read_build_input()
+	if _build_preview != null and _build_preview_role != local_player.role:
+		_cancel_build_preview()
 	if _build_preview == null and not pressed:
 		return
-	if not _can_build_house(local_player):
+	if not _can_build_structure(local_player):
 		_cancel_build_preview()
 		return
 
 	var confirm := _build_preview != null and pressed
 	if _build_preview == null:
+		_build_preview_role = local_player.role
 		_build_rotation_steps = _build_rng.randi_range(0, 3)
 		_build_preview = Node3D.new()
 		_build_preview.name = "BuildPreview"
 		_build_preview.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		add_child(_build_preview)
-		var model := HOUSE_SCENE.instantiate() as House
-		model.is_preview = true
-		model.pending_index = House.SMALLEST_INDEX
-		model.pending_yaw = _build_rotation_steps * PI * 0.5
-		_build_preview.add_child(model)
+		var rotation_y := _build_rotation_steps * PI * 0.5
+		if _build_preview_role == Player.Role.HUNTER:
+			var tower := TOWER_SCENE.instantiate() as Tower
+			tower.is_preview = true
+			tower.rotation.y = rotation_y
+			_build_preview.add_child(tower)
+		else:
+			var house := HOUSE_SCENE.instantiate() as House
+			house.is_preview = true
+			house.pending_index = House.SMALLEST_INDEX
+			house.pending_yaw = rotation_y
+			_build_preview.add_child(house)
 
 	var yaw: float = local_player.visual.rotation.y
 	var forward := Vector3(sin(yaw), 0.0, cos(yaw))
@@ -400,9 +414,9 @@ func _update_build_preview() -> void:
 	if confirm:
 		_cancel_build_preview()
 		if _network_peer == null or multiplayer.is_server():
-			_try_place_house(local_player, anchor, _build_rotation_steps)
+			_try_place_structure(local_player, anchor, _build_rotation_steps, _build_preview_role)
 		else:
-			_request_place_house.rpc_id(1, anchor, _build_rotation_steps)
+			_request_place_structure.rpc_id(1, anchor, _build_rotation_steps, _build_preview_role)
 
 
 func _cancel_build_preview() -> void:
@@ -413,14 +427,16 @@ func _cancel_build_preview() -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _request_place_house(anchor: Vector3, rotation_steps: int) -> void:
+func _request_place_structure(anchor: Vector3, rotation_steps: int, role: int) -> void:
 	if multiplayer.is_server():
 		var player := _players.get_node_or_null(str(multiplayer.get_remote_sender_id())) as Node3D
-		_try_place_house(player, anchor, rotation_steps)
+		_try_place_structure(player, anchor, rotation_steps, role)
 
 
-func _try_place_house(player: Node3D, anchor: Vector3, rotation_steps: int) -> void:
-	if not _can_build_house(player) or not anchor.is_finite() or rotation_steps < 0 or rotation_steps > 3:
+func _try_place_structure(player: Node3D, anchor: Vector3, rotation_steps: int, role: int) -> void:
+	if not _can_build_structure(player) or role != player.role:
+		return
+	if not anchor.is_finite() or rotation_steps < 0 or rotation_steps > 3:
 		return
 	# Допуск учитывает разницу между позицией игрока на клиенте и на сервере.
 	var offset := anchor - player.global_position
@@ -430,14 +446,37 @@ func _try_place_house(player: Node3D, anchor: Vector3, rotation_steps: int) -> v
 	if hit.is_empty() or anchor.distance_to(hit.position) > 0.1:
 		return
 
+	var position: Vector3 = _props.to_local(hit.position)
+	var rotation_y := rotation_steps * PI * 0.5
+	var owner_id := int(player.name)
+	if role == Player.Role.HUNTER:
+		_structure_counter += 1
+		var tower_name := "tower_%d" % _structure_counter
+		if _network_peer != null:
+			_spawn_tower_remote.rpc(tower_name, position, rotation_y, owner_id)
+		_spawn_tower_remote(tower_name, position, rotation_y, owner_id)
+		return
+
 	var data := [
 		House.SMALLEST_INDEX,
-		_props.to_local(hit.position),
-		rotation_steps * PI * 0.5,
-		int(player.name),
+		position,
+		rotation_y,
+		owner_id,
 		House.MAX_HEALTH,
 	]
 	_spawn_house(data)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _spawn_tower_remote(tower_name: String, position: Vector3, rotation_y: float, owner_id: int) -> void:
+	if _props.get_node_or_null(tower_name) != null:
+		return
+	var tower := TOWER_SCENE.instantiate() as Tower
+	tower.name = tower_name
+	tower.position = position
+	tower.rotation.y = rotation_y
+	tower.set_meta("owner", owner_id)
+	_props.add_child(tower)
 
 
 func _register_peer(peer_id: int) -> void:
@@ -588,18 +627,25 @@ func _update_role_hud() -> void:
 	_dollars_label.text = "Баланс: $%d" % local_player.dollars
 	_health_bar.value = local_player.health
 	_attack_hint.visible = true
-	if victim:
-		if _build_preview != null:
-			_attack_hint.text = "Q — поставить домик • Esc — отменить" if _build_preview.visible else "Нет места для постройки • Esc — отменить"
-		else:
-			_attack_hint.text = "Q — режим строительства • E — улучшить домик"
+	_spells_hint.visible = not victim
+	if _build_preview != null:
+		_attack_hint.text = "Q — поставить • Esc — отменить" if _build_preview.visible else "Нет места для постройки • Esc — отменить"
+	elif victim:
+		_attack_hint.text = "Q — режим строительства • E — улучшить домик"
 	else:
-		_attack_hint.text = "C — удар, ломайте домики" if _match_running or _network_peer == null else "C — тренировочный удар"
+		_attack_hint.text = "Q — построить башню • C — удар"
 	if victim:
 		var health: int = local_player.health
 		_role_label.text = "Жертва • %d / %d HP" % [health, Player.MAX_HEALTH] if health > 0 else "Жертва • вы выбыли"
 	else:
 		_role_label.text = "Охотник • %d / %d HP" % [local_player.health, Player.MAX_HEALTH] if local_player.health > 0 else "Охотник • вы выбыли"
+		var magic: HunterMagic = local_player.hunter_magic
+		var fire := magic.cooldown_left(HunterMagic.Spell.FIRE_PILLAR)
+		var frost := magic.cooldown_left(HunterMagic.Spell.FROST_WAVE)
+		_spells_hint.text = "R — Огненный столб%s\nT — Ледяная волна%s" % [
+			" (%d с)" % ceili(fire) if fire > 0.0 else "",
+			" (%d с)" % ceili(frost) if frost > 0.0 else "",
+		]
 
 
 func _process(delta: float) -> void:
@@ -649,6 +695,7 @@ func _physics_process(delta: float) -> void:
 		return
 	if is_instance_valid(local_player):
 		_update_build_preview()
+		_read_hunter_spells()
 	# Оффлайн и хост читают локальный ввод напрямую; клиенты шлют его серверу ниже.
 	if _network_peer == null or multiplayer.is_server():
 		_update_house_income(delta)
@@ -668,6 +715,30 @@ func _physics_process(delta: float) -> void:
 	if local_player.read_upgrade_input():
 		_upgrade_sequence += 1
 	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence, _upgrade_sequence)
+
+
+func _read_hunter_spells() -> void:
+	if not local_player.can_cast_hunter_spell() or get_viewport().gui_get_focus_owner() != null:
+		return
+	var spell: int
+	if Input.is_action_just_pressed("hunter_fire_pillar"):
+		spell = HunterMagic.Spell.FIRE_PILLAR
+	elif Input.is_action_just_pressed("hunter_frost_wave"):
+		spell = HunterMagic.Spell.FROST_WAVE
+	else:
+		return
+	if multiplayer.is_server():
+		local_player.hunter_magic.queue_spell(spell)
+	else:
+		_request_hunter_spell.rpc_id(1, spell)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _request_hunter_spell(spell: int) -> void:
+	if multiplayer.is_server():
+		var player := _players.get_node_or_null(str(multiplayer.get_remote_sender_id())) as Player
+		if player != null:
+			player.hunter_magic.queue_spell(spell)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")

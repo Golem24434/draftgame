@@ -1,6 +1,7 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
+[ext_resource type="Script" path="res://scripts/hunter_magic.gd" id="2_magic"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_1"]
 radius = 0.35
@@ -58,6 +59,9 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
 shape = SubResource("CapsuleShape3D_1")
 
 [node name="VisualPivot" type="Node3D" parent="."]
+
+[node name="HunterMagic" type="Node" parent="."]
+script = ExtResource("2_magic")
 
 [node name="AirJumpFX" type="CPUParticles3D" parent="."]
 top_level = true

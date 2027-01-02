@@ -1,0 +1,3 @@
+newmtl lambert2SG
+Kd 1.0 1.0 1.0
+map_Kd ../textures/Lowpolly_Building1_Base_Color.jpeg

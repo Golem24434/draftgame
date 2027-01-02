@@ -1,0 +1,11 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/tower.gd" id="1_tower"]
+[ext_resource type="ArrayMesh" path="res://obj/tower/source/Lowpolly_Building1.obj" id="2_mesh"]
+
+[node name="Tower" type="Node3D"]
+script = ExtResource("1_tower")
+
+[node name="Model" type="MeshInstance3D" parent="."]
+scale = Vector3(0.33, 0.33, 0.33)
+mesh = ExtResource("2_mesh")

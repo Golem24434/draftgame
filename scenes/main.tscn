@@ -178,6 +178,10 @@ visible = false
 layout_mode = 2
 text = "C — удар"
 
+[node name="Spells" type="Label" parent="Session/Interface/RolePanel/Info"]
+visible = false
+layout_mode = 2
+
 [node name="JoinOverlay" type="Control" parent="Session/Interface"]
 visible = false
 anchors_preset = 15
