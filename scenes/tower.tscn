@@ -9,3 +9,11 @@ script = ExtResource("1_tower")
 [node name="Model" type="MeshInstance3D" parent="."]
 scale = Vector3(0.33, 0.33, 0.33)
 mesh = ExtResource("2_mesh")
+
+[node name="HealthLabel" type="Label3D" parent="."]
+top_level = true
+visible = false
+billboard = 1
+pixel_size = 0.008
+font_size = 40
+outline_size = 7

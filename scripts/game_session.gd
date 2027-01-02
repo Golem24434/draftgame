@@ -9,6 +9,8 @@ const TOWER_SCENE := preload("res://scenes/tower.tscn")
 const PORT := 7000
 const MAX_PLAYERS := 4
 const MIN_PLAYERS := 2
+const MAX_HOUSES_PER_VICTIM := 2
+const MAX_TOWERS_PER_HUNTER := 1
 const JOIN_SETTLE_TIME := 0.55
 const JOIN_SETTLE_TICKS := 8
 const BUILD_FORWARD_DISTANCE := 3.0
@@ -33,6 +35,7 @@ const UPGRADE_RANGE := 3.0
 @onready var _dollars_label: Label = $Interface/RolePanel/Info/Dollars
 @onready var _attack_hint: Label = $Interface/RolePanel/Info/Attack
 @onready var _spells_hint: Label = $Interface/RolePanel/Info/Spells
+@onready var _debug_menu := $Interface/DebugMenu
 @onready var _join_overlay: Control = $Interface/JoinOverlay
 @onready var _join_title: Label = $Interface/JoinOverlay/Center/Card/Content/Title
 @onready var _join_progress: ProgressBar = $Interface/JoinOverlay/Center/Card/Content/Progress
@@ -44,8 +47,6 @@ var _connection_time := 0.0
 var _jump_sequence := 0
 var _dash_sequence := 0
 var _attack_sequence := 0
-var _upgrade_sequence := 0
-var _upgrade_sequences := {}
 var _structure_counter := 0
 var _build_preview: Node3D
 var _build_preview_role := Player.Role.VICTIM
@@ -61,6 +62,7 @@ var _host_endpoint := ""
 
 
 func _ready() -> void:
+	_debug_menu.setup(self, _players)
 	_spawner.spawn_function = _make_player
 	_spawner.spawned.connect(_on_player_spawned)
 	_host_button.pressed.connect(host)
@@ -92,6 +94,10 @@ func _input(event: InputEvent) -> void:
 		if event.is_action_pressed("ui_cancel"):
 			leave()
 		get_viewport().set_input_as_handled()
+	elif _debug_menu.handle_input(event):
+		get_viewport().set_input_as_handled()
+	elif _debug_menu.visible:
+		return
 	elif _armory.handle_input(event):
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
@@ -164,7 +170,6 @@ func _go_offline(message: String) -> void:
 	_jump_sequence = 0
 	_dash_sequence = 0
 	_attack_sequence = 0
-	_upgrade_sequence = 0
 	_reset_props()
 	_joining = false
 	if _join_fade != null:
@@ -207,6 +212,7 @@ func _make_player(data: Array) -> CharacterBody3D:
 	player.position = _level.get_spawn_point(data[1])
 	player.configure_network(peer_id, data[2])
 	player.house_hit.connect(_on_house_hit)
+	player.role_changed.connect(_armory.on_player_role_changed.bind(player))
 	return player
 
 
@@ -235,57 +241,89 @@ func _update_house_income(delta: float) -> void:
 		house.income_time_left += House.INCOME_INTERVAL
 		var owner := _players.get_node_or_null(str(house.get_meta("owner", -1))) as Player
 		if owner != null and owner.role == Player.Role.VICTIM:
-			var amount := house.income_per_payout()
-			owner.dollars += amount
-			if _network_peer == null:
-				house.show_income(amount)
-			else:
-				_show_house_income.rpc(house.name, amount)
+			_pay_house_income(house, owner)
+
+
+func debug_collect_house_income(player: Player) -> int:
+	if not OS.is_debug_build() or not multiplayer.is_server() or player.role != Player.Role.VICTIM:
+		return 0
+	var amount := 0
+	var owner_id := int(player.name)
+	for prop in _props.get_children():
+		if prop is House and int(prop.get_meta("owner", -1)) == owner_id:
+			prop.income_time_left = House.INCOME_INTERVAL
+			amount += _pay_house_income(prop, player)
+	return amount
+
+
+func _pay_house_income(house: House, owner: Player) -> int:
+	var amount := house.income_per_payout()
+	owner.dollars += amount
+	if _network_peer == null:
+		house.show_income(amount)
+	else:
+		_show_house_income.rpc(house.name, amount)
+	return amount
 
 
 func _on_house_hit(house: House, damage: int) -> void:
-	if not multiplayer.is_server() or house.get_parent() != _props or damage <= 0:
+	damage_structure(house, damage)
+
+
+func damage_structure(structure: Node3D, damage: int) -> void:
+	if not multiplayer.is_server() or not (structure is House or structure is Tower):
 		return
-	house.health -= damage
-	if house.health > 0:
+	if structure.get_parent() != _props or damage <= 0:
+		return
+	structure.health -= damage
+	if structure.health > 0:
 		if _network_peer != null:
-			_set_house_health_remote.rpc(house.name, house.health)
+			_set_structure_health_remote.rpc(structure.name, structure.health)
 		return
-	_remove_house(house)
+	_remove_structure(structure)
 
 
 ## Хост меняет домик хозяина на следующую по размеру модель.
-func _try_upgrade_house(player: Node) -> void:
+func _try_upgrade_house(player: Node, house: House) -> void:
+	if _house_upgrade_distance(house, player) == INF:
+		return
+	var next := House.next_bigger(house.pending_index)
+	var cost := House.upgrade_cost(next)
+	if player.dollars < cost:
+		return
+	var data := [next, house.get_meta("anchor", house.position), float(house.get_meta("yaw", 0.0)), int(player.name), house.health]
+	var income_time_left := house.income_time_left
+	player.dollars -= cost
+	_remove_structure(house)
+	_spawn_house(data).income_time_left = income_time_left
+
+
+func _nearest_upgradeable_house(player: Node) -> House:
+	var nearest: House
+	var nearest_distance := INF
 	for prop in _props.get_children():
 		var house := prop as House
-		var next := _available_house_upgrade(house, player)
-		if next < 0:
-			continue
-		var cost := House.upgrade_cost(next)
-		if player.dollars < cost:
-			return
-		var data := [next, house.get_meta("anchor", house.position), float(house.get_meta("yaw", 0.0)), int(player.name), house.health]
-		var income_time_left := house.income_time_left
-		player.dollars -= cost
-		_remove_house(house)
-		_spawn_house(data).income_time_left = income_time_left
-		return
+		var distance := _house_upgrade_distance(house, player)
+		if distance < nearest_distance:
+			nearest = house
+			nearest_distance = distance
+	return nearest
 
 
-func _available_house_upgrade(house: House, player: Node) -> int:
+func _house_upgrade_distance(house: House, player: Node) -> float:
 	if house == null or house.is_queued_for_deletion() or not is_instance_valid(player):
-		return -1
+		return INF
 	if player.role != Player.Role.VICTIM or player.health <= 0:
-		return -1
-	if int(house.get_meta("owner", -1)) != int(player.name):
-		return -1
+		return INF
+	if int(house.get_meta("owner", -1)) != int(player.name) or House.next_bigger(house.pending_index) < 0:
+		return INF
 	# Проверяем расстояние по земле до точки установки, а не до смещённого корня модели.
 	var anchor: Vector3 = house.get_meta("anchor", house.position)
 	var offset: Vector3 = _props.to_global(anchor) - player.global_position
 	var distance := Vector2(offset.x, offset.z).length()
 	if distance > UPGRADE_RANGE and not is_equal_approx(distance, UPGRADE_RANGE):
-		return -1
-	return House.next_bigger(int(house.get_meta("index", -1)))
+		return INF
+	return distance
 
 
 ## Сбрасывает постройки: хост рассылает удаление, остальные чистят локально.
@@ -297,7 +335,6 @@ func _reset_props() -> void:
 			_remove_structure_remote.rpc(prop.name)
 		_props.remove_child(prop)
 		prop.queue_free()
-	_upgrade_sequences.clear()
 
 
 func _spawn_house(data: Array) -> House:
@@ -308,11 +345,11 @@ func _spawn_house(data: Array) -> House:
 	return _add_house_locally(house_name, data)
 
 
-func _remove_house(house: Node) -> void:
+func _remove_structure(structure: Node3D) -> void:
 	if _network_peer != null:
-		_remove_structure_remote.rpc(house.name)
-	_props.remove_child(house)
-	house.queue_free()
+		_remove_structure_remote.rpc(structure.name)
+	_props.remove_child(structure)
+	structure.queue_free()
 
 
 func _add_house_locally(house_name: String, data: Array) -> House:
@@ -330,10 +367,10 @@ func _spawn_house_remote(house_name: String, data: Array) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _set_house_health_remote(house_name: String, health: int) -> void:
-	var house := _props.get_node_or_null(NodePath(house_name)) as House
-	if house != null:
-		house.health = health
+func _set_structure_health_remote(structure_name: String, health: int) -> void:
+	var structure := _props.get_node_or_null(NodePath(structure_name))
+	if structure is House or structure is Tower:
+		structure.health = health
 
 
 @rpc("authority", "call_local", "reliable")
@@ -353,12 +390,17 @@ func _remove_structure_remote(structure_name: String) -> void:
 func _can_build_structure(player: Node) -> bool:
 	if not is_instance_valid(player) or player.health <= 0:
 		return false
-	var owner_id := int(player.name)
 	var builds_tower: bool = player.role == Player.Role.HUNTER
+	var limit := MAX_TOWERS_PER_HUNTER if builds_tower else MAX_HOUSES_PER_VICTIM
+	return _owned_structure_count(int(player.name), builds_tower) < limit
+
+
+func _owned_structure_count(owner_id: int, counts_towers: bool) -> int:
+	var count := 0
 	for prop in _props.get_children():
-		if (prop is Tower) == builds_tower and not prop.is_queued_for_deletion() and int(prop.get_meta("owner", -1)) == owner_id:
-			return false
-	return true
+		if (prop is Tower) == counts_towers and not prop.is_queued_for_deletion() and int(prop.get_meta("owner", -1)) == owner_id:
+			count += 1
+	return count
 
 
 func _find_build_ground(player: Node3D, target: Vector3) -> Dictionary:
@@ -366,9 +408,12 @@ func _find_build_ground(player: Node3D, target: Vector3) -> Dictionary:
 	var excluded: Array[RID] = []
 	for body in _players.get_children():
 		excluded.append((body as CollisionObject3D).get_rid())
-	return player.get_world_3d().direct_space_state.intersect_ray(
+	var hit := player.get_world_3d().direct_space_state.intersect_ray(
 		PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 4.0, 4294967295, excluded)
 	)
+	if not hit.is_empty() and _props.is_ancestor_of(hit.collider):
+		return {}
+	return hit
 
 
 func _update_build_preview() -> void:
@@ -607,6 +652,7 @@ func _on_player_spawned(player: Node) -> void:
 
 
 func _set_local_player(player: CharacterBody3D) -> void:
+	_debug_menu.close_menu()
 	_cancel_build_preview()
 	local_player = player
 	_role_panel.visible = player != null
@@ -623,7 +669,7 @@ func _update_role_hud() -> void:
 	if _role_picker.selected != role_index:
 		_role_picker.select(role_index)
 	_health_bar.visible = true
-	_dollars_label.visible = true
+	_dollars_label.visible = victim
 	_dollars_label.text = "Баланс: $%d" % local_player.dollars
 	_health_bar.value = local_player.health
 	_attack_hint.visible = true
@@ -631,7 +677,8 @@ func _update_role_hud() -> void:
 	if _build_preview != null:
 		_attack_hint.text = "Q — поставить • Esc — отменить" if _build_preview.visible else "Нет места для постройки • Esc — отменить"
 	elif victim:
-		_attack_hint.text = "Q — режим строительства • E — улучшить домик"
+		var count := _owned_structure_count(int(local_player.name), false)
+		_attack_hint.text = "Домики: %d/%d • Q — строить • E — улучшить" % [count, MAX_HOUSES_PER_VICTIM]
 	else:
 		_attack_hint.text = "Q — построить башню • C — удар"
 	if victim:
@@ -650,15 +697,15 @@ func _update_role_hud() -> void:
 
 func _process(delta: float) -> void:
 	_update_role_hud()
+	var upgrade_target := _nearest_upgradeable_house(local_player)
 	for prop in _props.get_children():
 		var house := prop as House
 		if house == null:
 			continue
-		var next := _available_house_upgrade(house, local_player)
-		if next < 0:
+		if house != upgrade_target:
 			house.set_upgrade_hint("")
 			continue
-		var cost := House.upgrade_cost(next)
+		var cost := House.upgrade_cost(House.next_bigger(house.pending_index))
 		var missing: int = cost - local_player.dollars
 		var hint := "E — улучшить за $%d" % cost
 		if missing > 0:
@@ -696,12 +743,16 @@ func _physics_process(delta: float) -> void:
 	if is_instance_valid(local_player):
 		_update_build_preview()
 		_read_hunter_spells()
+		if local_player.read_upgrade_input():
+			var house := _nearest_upgradeable_house(local_player)
+			if house != null:
+				if multiplayer.is_server():
+					_try_upgrade_house(local_player, house)
+				else:
+					_request_house_upgrade.rpc_id(1, house.name)
 	# Оффлайн и хост читают локальный ввод напрямую; клиенты шлют его серверу ниже.
 	if _network_peer == null or multiplayer.is_server():
 		_update_house_income(delta)
-		if is_instance_valid(local_player):
-			if local_player.read_upgrade_input():
-				_try_upgrade_house(local_player)
 	if not is_instance_valid(local_player) or _network_peer == null or multiplayer.is_server():
 		return
 	var input: Vector2 = local_player.read_move_input()
@@ -712,13 +763,11 @@ func _physics_process(delta: float) -> void:
 		_dash_sequence += 1
 	if local_player.read_attack_input():
 		_attack_sequence += 1
-	if local_player.read_upgrade_input():
-		_upgrade_sequence += 1
-	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence, _upgrade_sequence)
+	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence)
 
 
 func _read_hunter_spells() -> void:
-	if not local_player.can_cast_hunter_spell() or get_viewport().gui_get_focus_owner() != null:
+	if not local_player.can_cast_hunter_spell() or not local_player.accepts_gameplay_input():
 		return
 	var spell: int
 	if Input.is_action_just_pressed("hunter_fire_pillar"):
@@ -742,13 +791,19 @@ func _request_hunter_spell(spell: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int, upgrade_sequence: int) -> void:
+func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:
 	if not multiplayer.is_server() or not input.is_finite():
 		return
 	var peer_id := multiplayer.get_remote_sender_id()
 	var player := _players.get_node_or_null(str(peer_id))
 	if player != null:
 		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, dash_sequence, attack_sequence)
-		if upgrade_sequence > int(_upgrade_sequences.get(peer_id, 0)):
-			_upgrade_sequences[peer_id] = upgrade_sequence
-			_try_upgrade_house(player)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _request_house_upgrade(house_name: StringName) -> void:
+	if multiplayer.is_server():
+		var player := _players.get_node_or_null(str(multiplayer.get_remote_sender_id()))
+		var house := _props.get_node_or_null(NodePath(house_name)) as House
+		if house != null and house.get_parent() == _props:
+			_try_upgrade_house(player, house)

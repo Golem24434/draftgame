@@ -31,6 +31,7 @@ var health := MAX_HEALTH:
 				_animate_hit()
 
 var _hit_tween: Tween
+var _income_tween: Tween
 
 @onready var _hit_visual: Node3D = $HitVisual
 @onready var _health_label: Label3D = $HealthLabel
@@ -55,6 +56,8 @@ func income_per_payout() -> int:
 
 
 func show_income(amount: int) -> void:
+	if _income_tween != null:
+		_income_tween.kill()
 	var start := _upgrade_hint.global_position + Vector3.UP * 0.40
 	_income_label.global_position = start
 	_income_label.text = "+$%d" % amount
@@ -64,11 +67,11 @@ func show_income(amount: int) -> void:
 
 	var delay := 0.20
 	var fade_time := INCOME_POPUP_TIME - delay
-	var tween := create_tween().set_parallel(true)
-	tween.tween_property(_income_label, "global_position", start + Vector3.UP * 1.35, INCOME_POPUP_TIME)
-	tween.tween_property(_income_label, "modulate:a", 0.0, fade_time).set_delay(delay)
-	tween.tween_property(_income_label, "outline_modulate:a", 0.0, fade_time).set_delay(delay)
-	tween.chain().tween_callback(_income_label.hide)
+	_income_tween = create_tween().set_parallel(true)
+	_income_tween.tween_property(_income_label, "global_position", start + Vector3.UP * 1.35, INCOME_POPUP_TIME)
+	_income_tween.tween_property(_income_label, "modulate:a", 0.0, fade_time).set_delay(delay)
+	_income_tween.tween_property(_income_label, "outline_modulate:a", 0.0, fade_time).set_delay(delay)
+	_income_tween.chain().tween_callback(_income_label.hide)
 
 
 func set_upgrade_hint(text: String) -> void:

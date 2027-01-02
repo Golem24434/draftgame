@@ -1,4 +1,4 @@
-[gd_scene load_steps=19 format=3]
+[gd_scene load_steps=20 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/tdm_arena.gd" id="2_level"]
@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://scripts/camera_rig.gd" id="4_cam"]
 [ext_resource type="Script" path="res://scripts/ground_marker.gd" id="6_marker"]
 [ext_resource type="Shader" path="res://scripts/ground_marker.gdshader" id="7_marker_shader"]
+[ext_resource type="PackedScene" path="res://scenes/debug_menu.tscn" id="10_debug"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
 sky_top_color = Color(0.09, 0.1, 0.16, 1)
@@ -233,3 +234,5 @@ show_percentage = false
 layout_mode = 2
 theme_override_colors/font_color = Color(0.57, 0.70, 0.78, 1)
 text = "Управление включится автоматически · Esc — отмена"
+
+[node name="DebugMenu" parent="Session/Interface" instance=ExtResource("10_debug")]

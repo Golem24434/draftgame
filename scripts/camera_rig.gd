@@ -46,7 +46,7 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_wall_occlusion.sample(_camera, target, delta)
+	_wall_occlusion.sample(_camera, target if is_instance_valid(target) else null, delta)
 
 
 func _target_pos() -> Vector3:

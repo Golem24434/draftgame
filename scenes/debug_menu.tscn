@@ -1,0 +1,84 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/debug_menu.gd" id="1_debug"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_debug"]
+content_margin_left = 22.0
+content_margin_top = 18.0
+content_margin_right = 22.0
+content_margin_bottom = 18.0
+bg_color = Color(0.06, 0.1, 0.15, 1)
+border_width_top = 2
+border_color = Color(0.27, 0.76, 0.8, 1)
+
+[node name="DebugMenu" type="Control"]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_debug")
+
+[node name="Shade" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.02, 0.03, 0.05, 0.65)
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Card" type="PanelContainer" parent="Center"]
+custom_minimum_size = Vector2(365, 0)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_debug")
+
+[node name="Actions" type="VBoxContainer" parent="Center/Card"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="Center/Card/Actions"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Меню отладки"
+
+[node name="Player" type="OptionButton" parent="Center/Card/Actions"]
+layout_mode = 2
+
+[node name="Status" type="Label" parent="Center/Card/Actions"]
+layout_mode = 2
+
+[node name="Cash" type="Button" parent="Center/Card/Actions"]
+layout_mode = 2
+text = "Выдать $100"
+
+[node name="Income" type="Button" parent="Center/Card/Actions"]
+layout_mode = 2
+text = "Собрать доход с домиков"
+
+[node name="Heal" type="Button" parent="Center/Card/Actions"]
+layout_mode = 2
+text = "Восстановить HP"
+
+[node name="Spawn" type="Button" parent="Center/Card/Actions"]
+layout_mode = 2
+text = "Вернуть на точку появления"
+
+[node name="Feedback" type="Label" parent="Center/Card/Actions"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.55, 1, 0.6, 1)
+
+[node name="Close" type="Button" parent="Center/Card/Actions"]
+layout_mode = 2
+text = "Закрыть • Esc / F3"

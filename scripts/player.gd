@@ -2,6 +2,7 @@ extends CharacterBody3D
 ## Изометрический игрок: движение, прыжок, смешивание анимаций Kenney.
 
 signal house_hit(house: House, damage: int)
+signal role_changed
 
 const MODEL_SCENE: PackedScene = preload("res://assets/characters/character-medium.glb")
 const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-masculine.png")
@@ -115,6 +116,7 @@ var net_position := Vector3.ZERO
 var net_yaw := 0.0
 var net_animation: StringName = &"idle"
 var net_dashing := false
+var gameplay_input_locked := false
 var role := Role.VICTIM:
 	set(value):
 		if role == value:
@@ -126,6 +128,7 @@ var role := Role.VICTIM:
 			_attack_cooldown = 0.0
 			hunter_magic.reset()
 			_apply_role_visuals()
+			role_changed.emit()
 var health := MAX_HEALTH:
 	set(value):
 		if value < health and role == Role.VICTIM:
@@ -437,6 +440,14 @@ func reset_round(active: bool) -> void:
 	_reset_at_spawn()
 
 
+func debug_restore(respawn: bool) -> void:
+	if not OS.is_debug_build() or not multiplayer.is_server():
+		return
+	health = MAX_HEALTH
+	if respawn:
+		_reset_at_spawn()
+
+
 func _reset_at_spawn() -> void:
 	trap_presses_left = 0
 	_respawn_time_left = 0.0
@@ -499,10 +510,14 @@ func _play_air_jump_fx(origin: Vector3) -> void:
 	_air_jump_fx.emitting = true
 
 
+func accepts_gameplay_input() -> bool:
+	return not gameplay_input_locked and get_viewport().gui_get_focus_owner() == null
+
+
 func read_move_input() -> Vector2:
 	if _simulated_input:
 		return _simulated_dir
-	if get_viewport().gui_get_focus_owner() != null:
+	if not accepts_gameplay_input():
 		return Vector2.ZERO
 	var input := Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	var camera := get_viewport().get_camera_3d()
@@ -520,27 +535,27 @@ func read_run_input() -> bool:
 
 
 func read_jump_input() -> bool:
-	return get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("jump")
+	return accepts_gameplay_input() and Input.is_action_just_pressed("jump")
 
 
 func read_jump_held() -> bool:
-	return get_viewport().gui_get_focus_owner() == null and Input.is_action_pressed("jump")
+	return accepts_gameplay_input() and Input.is_action_pressed("jump")
 
 
 func read_dash_input() -> bool:
-	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("dash")
+	return role == Role.VICTIM and accepts_gameplay_input() and Input.is_action_just_pressed("dash")
 
 
 func read_attack_input() -> bool:
-	return role == Role.HUNTER and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("attack")
+	return role == Role.HUNTER and accepts_gameplay_input() and Input.is_action_just_pressed("attack")
 
 
 func read_build_input() -> bool:
-	return get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("build")
+	return accepts_gameplay_input() and Input.is_action_just_pressed("build")
 
 
 func read_upgrade_input() -> bool:
-	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("upgrade")
+	return role == Role.VICTIM and accepts_gameplay_input() and Input.is_action_just_pressed("upgrade")
 
 
 func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:

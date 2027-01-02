@@ -4,7 +4,9 @@ extends Node
 const Catalog := preload("res://scripts/item_catalog.gd")
 const Device := preload("res://scripts/arena_device.gd")
 const HUD := preload("res://scripts/armory_hud.gd")
+const Player := preload("res://scripts/player.gd")
 const BLAST_RADIUS := 3.0
+const C4_DAMAGE := 30
 const TRIGGER_RADIUS := 0.72
 const MAX_DEVICES := 48
 
@@ -44,13 +46,26 @@ func reset() -> void:
 	for device in _devices.get_children():
 		_devices.remove_child(device)
 		device.queue_free()
-	_local_kinds.fill(0)
-	_local_counts.fill(0)
-	_hud.set_shop_open(false)
+	_clear_local_inventory()
 
 
 func forget_peer(peer: int) -> void:
 	_inventories.erase(peer)
+
+
+func on_player_role_changed(player: Player) -> void:
+	if player.role == Player.Role.VICTIM:
+		return
+	if multiplayer.is_server():
+		forget_peer(int(player.name))
+	if player == _session.local_player:
+		_clear_local_inventory()
+
+
+func _clear_local_inventory() -> void:
+	_local_kinds.fill(0)
+	_local_counts.fill(0)
+	_hud.set_shop_open(false)
 
 
 func handle_input(event: InputEvent) -> bool:
@@ -70,6 +85,8 @@ func handle_input(event: InputEvent) -> bool:
 		else:
 			_escape_remote.rpc_id(1)
 		return true
+	if player.role != Player.Role.VICTIM:
+		return false
 	if code == KEY_B:
 		_hud.set_shop_open(not _hud.shop_open())
 		return true
@@ -88,7 +105,7 @@ func handle_input(event: InputEvent) -> bool:
 
 func _process(_delta: float) -> void:
 	var player = _session.local_player
-	var show_hud: bool = is_instance_valid(player) and not _session._joining and player.health > 0
+	var show_hud: bool = _is_living_victim(player) and not _session._joining
 	_hud.visible = show_hud
 	if show_hud:
 		_hud.refresh(player.dollars, _local_kinds, _local_counts, _allowed(player))
@@ -126,7 +143,11 @@ func _physics_process(delta: float) -> void:
 
 
 func _allowed(player) -> bool:
-	return is_instance_valid(player) and player.health > 0 and (_session._network_peer == null or _session._match_running)
+	return _is_living_victim(player) and (_session._network_peer == null or _session._match_running)
+
+
+func _is_living_victim(player) -> bool:
+	return is_instance_valid(player) and player.role == Player.Role.VICTIM and player.health > 0
 
 
 func _player(peer: int) -> CharacterBody3D:
@@ -134,6 +155,8 @@ func _player(peer: int) -> CharacterBody3D:
 
 
 func _buy_local(kind: int) -> void:
+	if not _allowed(_session.local_player):
+		return
 	if multiplayer.is_server():
 		_try_buy(_session.local_player, kind)
 	else:
@@ -192,6 +215,8 @@ func _save_inventory(peer: int, kinds: PackedInt32Array, counts: PackedInt32Arra
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_inventory(kinds: PackedInt32Array, counts: PackedInt32Array, text: String) -> void:
+	if not _is_living_victim(_session.local_player):
+		return
 	_local_kinds = kinds
 	_local_counts = counts
 	if not text.is_empty():
@@ -205,7 +230,7 @@ func _use_remote(slot: int, kind: int) -> void:
 
 
 func _queue_use(peer: int, slot: int, kind: int) -> void:
-	if slot >= 0 and slot < Catalog.SLOT_COUNT and Catalog.ITEMS.has(kind) and _pending.size() < 32:
+	if slot >= 0 and slot < Catalog.SLOT_COUNT and Catalog.ITEMS.has(kind) and _pending.size() < 32 and _allowed(_player(peer)):
 		_pending.append(Vector3i(peer, slot, kind))
 
 
@@ -259,11 +284,12 @@ func _blast(device: Device) -> void:
 	var radius_sq := BLAST_RADIUS * BLAST_RADIUS
 	for player in _players.get_children():
 		if center.distance_squared_to(player.global_position) <= radius_sq:
-			player.take_item_damage(30)
+			player.take_item_damage(C4_DAMAGE)
 	for prop in _props.get_children():
-		var house := prop as House
-		if house != null and center.distance_squared_to(center.clamp(house.world_bounds.position, house.world_bounds.end)) <= radius_sq:
-			_session._on_house_hit(house, 30)
+		if prop is House or prop is Tower:
+			var bounds: AABB = prop.world_bounds
+			if center.distance_squared_to(center.clamp(bounds.position, bounds.end)) <= radius_sq:
+				_session.damage_structure(prop, C4_DAMAGE)
 	_remove_device(device)
 
 
