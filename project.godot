@@ -228,6 +228,16 @@ attack={
 "events": [Object(InputEventKey, "physical_keycode": 67)]
 }
 
+build={
+"deadzone": 0.2,
+"events": [Object(InputEventKey, "physical_keycode": 81)]
+}
+
+upgrade={
+"deadzone": 0.2,
+"events": [Object(InputEventKey, "physical_keycode": 69)]
+}
+
 [physics]
 
 common/physics_interpolation=true

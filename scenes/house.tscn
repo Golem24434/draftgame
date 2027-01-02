@@ -1,0 +1,37 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/house.gd" id="1_house"]
+[ext_resource type="PackedScene" path="res://obj/houses/source/House Lowpoly.fbx" id="2_houses"]
+
+[node name="House" type="Node3D"]
+script = ExtResource("1_house")
+
+[node name="Set" parent="." instance=ExtResource("2_houses")]
+
+[node name="HitVisual" type="Node3D" parent="."]
+physics_interpolation_mode = 2
+
+[node name="HealthLabel" type="Label3D" parent="."]
+top_level = true
+billboard = 1
+pixel_size = 0.008
+font_size = 40
+outline_size = 7
+
+[node name="UpgradeHint" type="Label3D" parent="."]
+top_level = true
+visible = false
+billboard = 1
+pixel_size = 0.008
+font_size = 40
+outline_size = 7
+
+[node name="IncomeLabel" type="Label3D" parent="."]
+top_level = true
+visible = false
+physics_interpolation_mode = 2
+billboard = 1
+pixel_size = 0.008
+modulate = Color(0.55, 1, 0.6, 1)
+font_size = 48
+outline_size = 8

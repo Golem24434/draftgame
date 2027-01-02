@@ -1,6 +1,8 @@
 extends CharacterBody3D
 ## Изометрический игрок: движение, прыжок, смешивание анимаций Kenney.
 
+signal house_hit(house: House, damage: int)
+
 const MODEL_SCENE: PackedScene = preload("res://assets/characters/character-medium.glb")
 const SKIN_TEXTURE: Texture2D = preload("res://assets/characters/Skins/human-masculine.png")
 const HUNTER_SKIN: Texture2D = preload("res://assets/characters/Skins/zombie-masculine.png")
@@ -124,6 +126,7 @@ var health := MAX_HEALTH:
 		if value < health and role == Role.VICTIM:
 			_hit_flash_left = HIT_FLASH_DURATION
 		health = value
+var dollars := 0
 var round_active := false
 
 
@@ -222,8 +225,13 @@ func _strike() -> void:
 		_play_attack_slash(origin, yaw)
 	else:
 		_play_attack_slash.rpc(origin, yaw)
-	if not round_active:
-		return
+	if round_active:
+		_strike_victims(origin, forward)
+	if round_active or _peer_id == 0:
+		_strike_houses(origin, forward)
+
+
+func _strike_victims(origin: Vector3, forward: Vector3) -> void:
 	for body in get_parent().get_children():
 		if body == self or not body.is_in_group("player") or body.role != Role.VICTIM or body.health <= 0:
 			continue
@@ -237,6 +245,25 @@ func _strike() -> void:
 		var query := PhysicsRayQueryParameters3D.create(origin, target, collision_mask, [get_rid(), body.get_rid()])
 		if get_world_3d().direct_space_state.intersect_ray(query).is_empty():
 			body.take_damage(ATTACK_DAMAGE)
+
+
+func _strike_houses(origin: Vector3, forward: Vector3) -> void:
+	for node in get_tree().get_nodes_in_group("house"):
+		var house := node as House
+		var bounds := house.world_bounds
+		var target := origin.clamp(bounds.position, bounds.end)
+		var offset := target - origin
+		var planar := Vector3(offset.x, 0.0, offset.z)
+		if absf(offset.y) > 1.0 or planar.length_squared() > ATTACK_RANGE * ATTACK_RANGE:
+			continue
+		if not planar.is_zero_approx() and planar.normalized().dot(forward) < cos(deg_to_rad(ATTACK_ARC * 0.5)):
+			continue
+		var excluded: Array[RID] = [get_rid()]
+		for body in house.find_children("*", "CollisionObject3D", true, false):
+			excluded.append((body as CollisionObject3D).get_rid())
+		var query := PhysicsRayQueryParameters3D.create(origin, target, collision_mask, excluded)
+		if get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+			house_hit.emit(house, ATTACK_DAMAGE)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -370,6 +397,7 @@ func _update_respawn(delta: float) -> void:
 func reset_round(active: bool) -> void:
 	round_active = active
 	health = MAX_HEALTH
+	dollars = 0
 	visual.rotation.y = 0.0
 	_facing_yaw = 0.0
 	_input_time_left = 0.0
@@ -453,6 +481,14 @@ func read_dash_input() -> bool:
 
 func read_attack_input() -> bool:
 	return role == Role.HUNTER and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("attack")
+
+
+func read_build_input() -> bool:
+	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("build")
+
+
+func read_upgrade_input() -> bool:
+	return role == Role.VICTIM and get_viewport().gui_get_focus_owner() == null and Input.is_action_just_pressed("upgrade")
 
 
 func receive_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:

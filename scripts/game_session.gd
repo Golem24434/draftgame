@@ -4,13 +4,18 @@ signal local_player_changed(player: CharacterBody3D)
 
 const PLAYER_SCENE := preload("res://scenes/player.tscn")
 const Player := preload("res://scripts/player.gd")
+const HOUSE_SCENE := preload("res://scenes/house.tscn")
 const PORT := 7000
 const MAX_PLAYERS := 4
 const MIN_PLAYERS := 2
 const JOIN_SETTLE_TIME := 0.55
 const JOIN_SETTLE_TICKS := 8
+const BUILD_FORWARD_DISTANCE := 3.0
+const BUILD_NETWORK_MARGIN := 1.0
+const UPGRADE_RANGE := 3.0
 
 @onready var _players := $"../Players"
+@onready var _props := $"../Props"
 @onready var _level := $"../Level"
 @onready var _spawner: MultiplayerSpawner = $PlayerSpawner
 @onready var _address: LineEdit = $Interface/Panel/Bar/Address
@@ -23,6 +28,7 @@ const JOIN_SETTLE_TICKS := 8
 @onready var _role_label: Label = $Interface/RolePanel/Info/Role
 @onready var _role_picker: OptionButton = $Interface/RolePanel/Info/ClassPicker
 @onready var _health_bar: ProgressBar = $Interface/RolePanel/Info/Health
+@onready var _dollars_label: Label = $Interface/RolePanel/Info/Dollars
 @onready var _attack_hint: Label = $Interface/RolePanel/Info/Attack
 @onready var _join_overlay: Control = $Interface/JoinOverlay
 @onready var _join_title: Label = $Interface/JoinOverlay/Center/Card/Content/Title
@@ -35,6 +41,12 @@ var _connection_time := 0.0
 var _jump_sequence := 0
 var _dash_sequence := 0
 var _attack_sequence := 0
+var _upgrade_sequence := 0
+var _upgrade_sequences := {}
+var _house_counter := 0
+var _build_preview: Node3D
+var _build_rotation_steps := 0
+var _build_rng := RandomNumberGenerator.new()
 var _joining := false
 var _join_settle_left := JOIN_SETTLE_TIME
 var _join_ticks := 0
@@ -80,6 +92,9 @@ func _input(event: InputEvent) -> void:
 		var focused := get_viewport().gui_get_focus_owner()
 		if focused != null:
 			focused.release_focus()
+			get_viewport().set_input_as_handled()
+		elif _build_preview != null:
+			_cancel_build_preview()
 			get_viewport().set_input_as_handled()
 
 
@@ -128,6 +143,7 @@ func leave() -> void:
 
 func _start_network(peer: ENetMultiplayerPeer) -> void:
 	_clear_players()
+	_reset_props()
 	_network_peer = peer
 	multiplayer.multiplayer_peer = peer
 	_set_buttons(true)
@@ -142,6 +158,8 @@ func _go_offline(message: String) -> void:
 	_jump_sequence = 0
 	_dash_sequence = 0
 	_attack_sequence = 0
+	_upgrade_sequence = 0
+	_reset_props()
 	_joining = false
 	if _join_fade != null:
 		_join_fade.kill()
@@ -182,7 +200,240 @@ func _make_player(data: Array) -> CharacterBody3D:
 	player.name = str(peer_id)
 	player.position = _level.get_spawn_point(data[1])
 	player.configure_network(peer_id, data[2])
+	player.house_hit.connect(_on_house_hit)
 	return player
+
+
+func _make_house(data: Array) -> House:
+	var house := HOUSE_SCENE.instantiate() as House
+	house.position = data[1]
+	house.pending_index = data[0]
+	house.pending_yaw = data[2]
+	house.health = data[4]
+	house.set_meta("owner", data[3])
+	house.set_meta("index", data[0])
+	house.set_meta("yaw", data[2])
+	# Корень домика смещён от визуального центра, поэтому запоминаем саму точку установки.
+	house.set_meta("anchor", data[1])
+	return house
+
+
+func _update_house_income(delta: float) -> void:
+	for prop in _props.get_children():
+		var house := prop as House
+		if house == null:
+			continue
+		house.income_time_left -= delta
+		if house.income_time_left > 0.000001:
+			continue
+		house.income_time_left += House.INCOME_INTERVAL
+		var owner := _players.get_node_or_null(str(house.get_meta("owner", -1))) as Player
+		if owner != null and owner.role == Player.Role.VICTIM:
+			var amount := house.income_per_payout()
+			owner.dollars += amount
+			if _network_peer == null:
+				house.show_income(amount)
+			else:
+				_show_house_income.rpc(house.name, amount)
+
+
+func _on_house_hit(house: House, damage: int) -> void:
+	if not multiplayer.is_server() or house.get_parent() != _props or damage <= 0:
+		return
+	house.health -= damage
+	if house.health > 0:
+		if _network_peer != null:
+			_set_house_health_remote.rpc(house.name, house.health)
+		return
+	_remove_house(house)
+
+
+## Хост меняет домик хозяина на следующую по размеру модель.
+func _try_upgrade_house(player: Node) -> void:
+	for prop in _props.get_children():
+		var house := prop as House
+		var next := _available_house_upgrade(house, player)
+		if next < 0:
+			continue
+		var cost := House.upgrade_cost(next)
+		if player.dollars < cost:
+			return
+		var data := [next, house.get_meta("anchor", house.position), float(house.get_meta("yaw", 0.0)), int(player.name), house.health]
+		var income_time_left := house.income_time_left
+		player.dollars -= cost
+		_remove_house(house)
+		_spawn_house(data).income_time_left = income_time_left
+		return
+
+
+func _available_house_upgrade(house: House, player: Node) -> int:
+	if house == null or house.is_queued_for_deletion() or not is_instance_valid(player):
+		return -1
+	if player.role != Player.Role.VICTIM or player.health <= 0:
+		return -1
+	if int(house.get_meta("owner", -1)) != int(player.name):
+		return -1
+	# Проверяем расстояние по земле до точки установки, а не до смещённого корня модели.
+	var anchor: Vector3 = house.get_meta("anchor", house.position)
+	var offset: Vector3 = _props.to_global(anchor) - player.global_position
+	var distance := Vector2(offset.x, offset.z).length()
+	if distance > UPGRADE_RANGE and not is_equal_approx(distance, UPGRADE_RANGE):
+		return -1
+	return House.next_bigger(int(house.get_meta("index", -1)))
+
+
+## Сбрасывает постройки: хост рассылает удаление, остальные чистят локально.
+func _reset_props() -> void:
+	_cancel_build_preview()
+	for prop in _props.get_children():
+		if _network_peer != null and multiplayer.is_server():
+			_remove_house_remote.rpc(prop.name)
+		_props.remove_child(prop)
+		prop.queue_free()
+	_upgrade_sequences.clear()
+
+
+func _spawn_house(data: Array) -> House:
+	_house_counter += 1
+	var house_name := "house_%d" % _house_counter
+	if _network_peer != null:
+		_spawn_house_remote.rpc(house_name, data)
+	return _add_house_locally(house_name, data)
+
+
+func _remove_house(house: Node) -> void:
+	if _network_peer != null:
+		_remove_house_remote.rpc(house.name)
+	_props.remove_child(house)
+	house.queue_free()
+
+
+func _add_house_locally(house_name: String, data: Array) -> House:
+	if _props.get_node_or_null(house_name) != null:
+		return null
+	var house := _make_house(data)
+	house.name = house_name
+	_props.add_child(house)
+	return house
+
+
+@rpc("authority", "call_remote", "reliable")
+func _spawn_house_remote(house_name: String, data: Array) -> void:
+	_add_house_locally(house_name, data)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _set_house_health_remote(house_name: String, health: int) -> void:
+	var house := _props.get_node_or_null(NodePath(house_name)) as House
+	if house != null:
+		house.health = health
+
+
+@rpc("authority", "call_local", "reliable")
+func _show_house_income(house_name: String, amount: int) -> void:
+	var house := _props.get_node_or_null(NodePath(house_name)) as House
+	if house != null:
+		house.show_income(amount)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _remove_house_remote(house_name: String) -> void:
+	var node := _props.get_node_or_null(house_name)
+	if node != null:
+		node.queue_free()
+
+
+func _can_build_house(player: Node) -> bool:
+	if not is_instance_valid(player) or player.role != Player.Role.VICTIM or player.health <= 0:
+		return false
+	var owner_id := int(player.name)
+	for house in _props.get_children():
+		if not house.is_queued_for_deletion() and int(house.get_meta("owner", -1)) == owner_id:
+			return false
+	return true
+
+
+func _find_build_ground(player: Node3D, target: Vector3) -> Dictionary:
+	var from := Vector3(target.x, player.global_position.y + 1.0, target.z)
+	var excluded: Array[RID] = []
+	for body in _players.get_children():
+		excluded.append((body as CollisionObject3D).get_rid())
+	return player.get_world_3d().direct_space_state.intersect_ray(
+		PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 4.0, 4294967295, excluded)
+	)
+
+
+func _update_build_preview() -> void:
+	var pressed: bool = local_player.read_build_input()
+	if _build_preview == null and not pressed:
+		return
+	if not _can_build_house(local_player):
+		_cancel_build_preview()
+		return
+
+	var confirm := _build_preview != null and pressed
+	if _build_preview == null:
+		_build_rotation_steps = _build_rng.randi_range(0, 3)
+		_build_preview = Node3D.new()
+		_build_preview.name = "BuildPreview"
+		_build_preview.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		add_child(_build_preview)
+		var model := HOUSE_SCENE.instantiate() as House
+		model.is_preview = true
+		model.pending_index = House.SMALLEST_INDEX
+		model.pending_yaw = _build_rotation_steps * PI * 0.5
+		_build_preview.add_child(model)
+
+	var yaw: float = local_player.visual.rotation.y
+	var forward := Vector3(sin(yaw), 0.0, cos(yaw))
+	var hit := _find_build_ground(local_player, local_player.global_position + forward * BUILD_FORWARD_DISTANCE)
+	_build_preview.visible = not hit.is_empty()
+	if hit.is_empty():
+		return
+
+	var anchor: Vector3 = hit.position
+	_build_preview.global_position = anchor
+	if confirm:
+		_cancel_build_preview()
+		if _network_peer == null or multiplayer.is_server():
+			_try_place_house(local_player, anchor, _build_rotation_steps)
+		else:
+			_request_place_house.rpc_id(1, anchor, _build_rotation_steps)
+
+
+func _cancel_build_preview() -> void:
+	if _build_preview != null:
+		_build_preview.hide()
+		_build_preview.queue_free()
+		_build_preview = null
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _request_place_house(anchor: Vector3, rotation_steps: int) -> void:
+	if multiplayer.is_server():
+		var player := _players.get_node_or_null(str(multiplayer.get_remote_sender_id())) as Node3D
+		_try_place_house(player, anchor, rotation_steps)
+
+
+func _try_place_house(player: Node3D, anchor: Vector3, rotation_steps: int) -> void:
+	if not _can_build_house(player) or not anchor.is_finite() or rotation_steps < 0 or rotation_steps > 3:
+		return
+	# Допуск учитывает разницу между позицией игрока на клиенте и на сервере.
+	var offset := anchor - player.global_position
+	if Vector2(offset.x, offset.z).length() > BUILD_FORWARD_DISTANCE + BUILD_NETWORK_MARGIN:
+		return
+	var hit := _find_build_ground(player, anchor)
+	if hit.is_empty() or anchor.distance_to(hit.position) > 0.1:
+		return
+
+	var data := [
+		House.SMALLEST_INDEX,
+		_props.to_local(hit.position),
+		rotation_steps * PI * 0.5,
+		int(player.name),
+		House.MAX_HEALTH,
+	]
+	_spawn_house(data)
 
 
 func _register_peer(peer_id: int) -> void:
@@ -207,6 +458,7 @@ func start_match() -> void:
 		return
 	_match_running = true
 	_network_peer.refuse_new_connections = true
+	_reset_props()
 	for player in _players.get_children():
 		player.reset_round(true)
 	_broadcast_lobby()
@@ -222,6 +474,7 @@ func _remove_peer(peer_id: int) -> void:
 	if _match_running and (_slots.size() < MIN_PLAYERS or _count_hunters() != 1):
 		_match_running = false
 		_network_peer.refuse_new_connections = false
+		_reset_props()
 		for remaining in _players.get_children():
 			remaining.reset_round(false)
 	_broadcast_lobby()
@@ -274,6 +527,8 @@ func _broadcast_lobby() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _receive_lobby(player_count: int, hunters: int, started: bool) -> void:
+	if started != _match_running:
+		_cancel_build_preview()
 	_update_lobby(player_count, hunters, started)
 
 
@@ -307,6 +562,7 @@ func _on_player_spawned(player: Node) -> void:
 
 
 func _set_local_player(player: CharacterBody3D) -> void:
+	_cancel_build_preview()
 	local_player = player
 	_role_panel.visible = player != null
 	_update_role_hud()
@@ -322,10 +578,18 @@ func _update_role_hud() -> void:
 	if _role_picker.selected != role_index:
 		_role_picker.select(role_index)
 	_health_bar.visible = victim
-	_attack_hint.visible = not victim
-	_attack_hint.text = "C — удар" if _match_running else "C — тренировочный удар"
+	_dollars_label.visible = victim
+	_attack_hint.visible = true
+	if victim:
+		if _build_preview != null:
+			_attack_hint.text = "Q — поставить домик • Esc — отменить" if _build_preview.visible else "Нет места для постройки • Esc — отменить"
+		else:
+			_attack_hint.text = "Q — режим строительства • E — улучшить домик"
+	else:
+		_attack_hint.text = "C — удар, ломайте домики" if _match_running or _network_peer == null else "C — тренировочный удар"
 	if victim:
 		var health: int = local_player.health
+		_dollars_label.text = "Баланс: $%d" % local_player.dollars
 		_health_bar.value = health
 		_role_label.text = "Жертва • %d / %d HP" % [health, Player.MAX_HEALTH] if health > 0 else "Жертва • вы выбыли"
 	else:
@@ -334,6 +598,20 @@ func _update_role_hud() -> void:
 
 func _process(delta: float) -> void:
 	_update_role_hud()
+	for prop in _props.get_children():
+		var house := prop as House
+		if house == null:
+			continue
+		var next := _available_house_upgrade(house, local_player)
+		if next < 0:
+			house.set_upgrade_hint("")
+			continue
+		var cost := House.upgrade_cost(next)
+		var missing: int = cost - local_player.dollars
+		var hint := "E — улучшить за $%d" % cost
+		if missing > 0:
+			hint = "Цена $%d • не хватает $%d" % [cost, missing]
+		house.set_upgrade_hint(hint)
 	if _joining and _join_fade == null:
 		if is_instance_valid(local_player) and _lobby_count > 0:
 			_connection_time = 0.0
@@ -358,11 +636,19 @@ func _finish_join() -> void:
 	_joining = false
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if _joining:
 		if is_instance_valid(local_player) and _lobby_count > 0:
 			_join_ticks += 1
 		return
+	if is_instance_valid(local_player):
+		_update_build_preview()
+	# Оффлайн и хост читают локальный ввод напрямую; клиенты шлют его серверу ниже.
+	if _network_peer == null or multiplayer.is_server():
+		_update_house_income(delta)
+		if is_instance_valid(local_player):
+			if local_player.read_upgrade_input():
+				_try_upgrade_house(local_player)
 	if not is_instance_valid(local_player) or _network_peer == null or multiplayer.is_server():
 		return
 	var input: Vector2 = local_player.read_move_input()
@@ -373,14 +659,19 @@ func _physics_process(_delta: float) -> void:
 		_dash_sequence += 1
 	if local_player.read_attack_input():
 		_attack_sequence += 1
-	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence)
+	if local_player.read_upgrade_input():
+		_upgrade_sequence += 1
+	_submit_input.rpc_id(1, input, running, _jump_sequence, local_player.read_jump_held(), _dash_sequence, _attack_sequence, _upgrade_sequence)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int) -> void:
+func _submit_input(input: Vector2, running: bool, jump_sequence: int, jump_held: bool, dash_sequence: int, attack_sequence: int, upgrade_sequence: int) -> void:
 	if not multiplayer.is_server() or not input.is_finite():
 		return
 	var peer_id := multiplayer.get_remote_sender_id()
 	var player := _players.get_node_or_null(str(peer_id))
 	if player != null:
 		player.receive_input(input.limit_length(), running, jump_sequence, jump_held, dash_sequence, attack_sequence)
+		if upgrade_sequence > int(_upgrade_sequences.get(peer_id, 0)):
+			_upgrade_sequences[peer_id] = upgrade_sequence
+			_try_upgrade_house(player)
